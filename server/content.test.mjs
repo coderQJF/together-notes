@@ -420,7 +420,7 @@ test('news article history survives feed replacement and remains bounded', async
     if (String(input).includes('/everything?')) return Response.json({ status: 'ok', articles: [article(sequence)] });
     throw new Error(`unexpected URL ${input}`);
   };
-  const context = await setup({ newsProvider: 'newsapi', newsApiKey: 'news-token', refreshCooldownMs: 0, newsMaxArticles: 2, newsRetentionMs: 60 * 24 * 60 * 60_000 }, fetchImpl);
+  const context = await setup({ newsProvider: 'newsapi', newsApiKey: 'news-token', now: () => Date.parse('2026-09-15T00:00:00Z'), refreshCooldownMs: 0, newsMaxArticles: 2, newsRetentionMs: 60 * 24 * 60 * 60_000 }, fetchImpl);
   try {
     await context.app.content.refresh({ target: 'news', channel: 'market', scheduled: true });
     const firstFeed = await context.call('/content/news?channel=market');

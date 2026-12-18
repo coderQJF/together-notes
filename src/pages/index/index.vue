@@ -12,6 +12,7 @@ import LegalLinks from '../../components/LegalLinks.vue';
 import StatusIcon from '../../components/StatusIcon.vue';
 import GuestNotice from '../../components/GuestNotice.vue';
 import WaterCupIcon from '../../components/WaterCupIcon.vue';
+import ChatEntry from '../../features/ai-chat/ChatEntry.vue';
 import {request,login,loginWithApp,registerWithApp,cachedHome,saveHomeSnapshot,guestItemCount,importGuestItems,type User,type Item,type Message} from '../../services/api';
 import {formatDateTime,formatDayHeading} from '../../utils/date';
 import {errorMessage} from '../../utils/errors';
@@ -43,7 +44,7 @@ let showAppAuth=false;
 showAppAuth=true;
 // #endif
 // #ifdef H5
-showAppAuth=import.meta.env.VITE_QA_APP_LOGIN==='1';
+showAppAuth=true;
 // #endif
 const aiStatus=ref<AiStatus|null>(null),aiStatusLoading=ref(false),aiStatusError=ref<UiError|null>(null),aiSearching=ref(false),aiSearchError=ref<UiError|null>(null),aiResult=ref<AiSearchResult|null>(null);
 const pending=reactive<Record<string,boolean>>({});
@@ -160,6 +161,7 @@ function selectReminderCategory(value:string){if(value==='待办'){category.valu
 async function toggle(i:Item){await act('toggle:'+i.id,async()=>{await request('/items/'+i.id,'PUT',{...i,done:!i.done});restoreHomeSnapshot();void refresh(true).catch(showInlineError)})}
 function openUs(){uni.navigateTo({url:'/pages/us/us'})}
 function openWater(){uni.navigateTo({url:'/pages/water/water'})}
+function openChat(){uni.navigateTo({url:'/pages/ai-chat/ai-chat'})}
 function format(v?:string){return formatDateTime(v)}
 function inbox(){uni.navigateTo({url:'/pages/inbox/inbox'})}
 function start(){clearInterval(timer);timer=setInterval(()=>{if(user.value&&!selectionMode.value)refresh().catch(()=>{})},30000)}
@@ -180,7 +182,11 @@ onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('blur
 </script>
 <template>
 <view class="shell" :class="{ 'feed-shell': Boolean(user) && !authOpen && ['notes','reminders'].includes(page) }">
- <view class="header"><BulkSelectionBar v-if="selectionMode" class="header-selection" :selected-count="selectedCount" :deleting="bulkDeleting" @cancel="exitSelectionMode"/><view v-else class="brand-lockup"><button v-if="user" class="profile-trigger" hover-class="profile-pressed" :aria-label="user.partner?`进入我们的小空间，已与${user.partner.nickname}绑定`:'进入我们的小空间'" @click="openUs"><text class="profile-face">{{user.nickname.slice(0,1)}}</text></button><view class="wordmark"><text class="brand">小记</text><text class="brand-sub">TOGETHER</text></view></view></view>
+ <view class="header"><BulkSelectionBar v-if="selectionMode" class="header-selection" :selected-count="selectedCount" :deleting="bulkDeleting" @cancel="exitSelectionMode"/><view v-else class="brand-lockup"><button v-if="user" class="profile-trigger" hover-class="profile-pressed" :aria-label="user.partner?`进入我们的小空间，已与${user.partner.nickname}绑定`:'进入我们的小空间'" @click="openUs"><text class="profile-face">{{user.nickname.slice(0,1)}}</text></button><view class="wordmark"><text class="brand">小记</text><text class="brand-sub">TOGETHER</text></view></view>
+  <!-- #ifndef MP-WEIXIN -->
+  <ChatEntry v-if="!selectionMode && user && !authOpen && page==='notes'" @open="openChat" />
+  <!-- #endif -->
+ </view>
  <view v-if="!ready" class="empty">正在打开小记…</view>
   <view v-else-if="authOpen" class="login">
    <button class="guest-back" :disabled="pending.login" @click="closeLogin">{{user?.guest?'暂不登录，继续本地使用':'返回小记'}}</button>
@@ -244,7 +250,7 @@ onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('blur
   </scroll-view>
  </view>
  <view v-else-if="page==='search'" class="ask-page">
-  <view class="ask-kicker"><view class="preview-dot ready"/><text>{{aiWebSearchEnabled?'本地搜索 · 联网已配置':'本地搜索'}}</text></view>
+  <view class="ask-kicker"><view class="preview-dot ready"/><text>{{aiWebSearchEnabled?'本地搜索 · 联网已配置':'本地搜索'}}</text><view style="margin-left:auto"><ChatEntry @open="openChat"/></view></view>
   <text class="headline ask-headline">搜搜我们的小记。</text><text class="muted block ask-subtitle">{{user?.guest?'搜索当前设备保存的小记和待办，无需登录，也不会上传内容。':'先找你有权限查看的内容，线索不足时再联网搜索，并标注真实来源。'}}</text>
   <JellyTabs class="strategy-control" compact :model-value="aiStrategy" :options="strategyTabs" :disabled="aiSearching" aria-label="选择搜索方式" @change="selectAiStrategy($event as AiStrategy)" /><text class="strategy-hint">{{aiStrategyHint}}</text>
   <view class="ask-composer" :class="{focused:keyboardOpen}"><textarea v-model="aiQuery" :disabled="aiSearching" auto-height maxlength="300" placeholder="比如：明天是什么日子？" @input="resetAiResult" @focus="keyboardOpen=true" @blur="keyboardOpen=false"/><view class="composer-footer"><text>{{aiQuery.length}} / 300</text><button :disabled="!aiCanSearch" :aria-label="aiSearching?'正在搜索':'发送问题'" @click="searchWithAi"><view v-if="aiSearching" class="button-spinner search-spinner"/><view v-else class="send-arrow"/></button></view></view>

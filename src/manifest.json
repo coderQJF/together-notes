@@ -2,14 +2,17 @@
   "name": "小记",
   "appid": "__UNI__10E8CA8",
   "description": "备忘录与双人提醒",
-  "versionName": "0.10.17",
-  "versionCode": "38",
+  "versionName": "0.11.0",
+  "versionCode": "39",
   "vueVersion": "3",
   "app-plus": {
     "usingComponents": true,
     "modules": {
       "Camera": {
-        "description": "从系统相册选择图片附件"
+        "description": "选择相册图片或拍照提问"
+      },
+      "Record": {
+        "description": "按用户操作录制语音并转为可编辑的提问文字"
       },
       "Share": {
         "description": "调用 Android 系统分享面板发送邀请码和公开分享链接"
@@ -36,13 +39,18 @@
           "request": "none"
         },
         "permissions": [
-          "<uses-permission android:name=\"android.permission.INTERNET\"/>"
-        ],
-        "excludePermissions": [
-          "<uses-permission android:name=\"android.permission.CAMERA\"/>"
+          "<uses-permission android:name=\"android.permission.INTERNET\"/>",
+          "<uses-permission android:name=\"android.permission.CAMERA\"/>",
+          "<uses-permission android:name=\"android.permission.RECORD_AUDIO\"/>"
         ]
       },
-      "ios": {},
+      "ios": {
+        "privacyDescription": {
+          "NSCameraUsageDescription": "拍摄照片，用于你主动发送的图片提问。",
+          "NSPhotoLibraryUsageDescription": "选择照片，用于小记附件或图片提问。",
+          "NSMicrophoneUsageDescription": "录制你主动输入的语音，提交转写服务识别成可编辑文字。"
+        }
+      },
       "icons": {
         "android": {
           "ldpi": "src/static/app-icons/app-icon-48.png",

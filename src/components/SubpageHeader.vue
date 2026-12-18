@@ -81,7 +81,7 @@ function goBack() {
       <text>返回</text>
     </button>
     <view class="header-trailing">
-      <button v-if="actionLabel" class="header-action" :class="{'header-action-badge':actionAppearance==='badge'}" :open-type="actionOpenType" :disabled="actionDisabled" @click.stop="emit('action')"><text class="header-action-label">{{ actionLabel }}</text></button>
+      <button v-if="actionLabel" :aria-label="actionLabel" class="header-action" :class="{'header-action-badge':actionAppearance==='badge'}" :open-type="actionOpenType" :disabled="actionDisabled" @click.stop="emit('action')"><text class="header-action-label">{{ actionLabel }}</text></button>
       <text v-if="label" class="page-mark">{{ label }}</text>
     </view>
   </view>

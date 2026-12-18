@@ -11,6 +11,7 @@ import { createAiSearchService, serializeAiSearchError } from './ai-search.mjs';
 import { createWechatReminderService } from './wechat-reminders.mjs';
 import { parseNovelChapters, NOVEL_PARSER_VERSION } from './novel-chapters.mjs';
 import { createWaterLog } from './water.mjs';
+import { createAiChat } from './ai-chat.mjs';
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const scryptAsync=promisify(scrypt);
@@ -104,6 +105,7 @@ export function createApp({dbPath='server/data/app.sqlite',gamesDir,testAuth=fal
   return chapters.length;
  };
  const integrationToken=String(stockIntegrationToken||'').trim();
+ const aiChat=createAiChat({db,integrationToken,fetchImpl,transaction});
  const operationsToken=String(opsAdminToken||'').trim();
  const phoneDigest=phone=>{if(!integrationToken)fail(503,'Stock Platform 联动尚未配置');return createHmac('sha256',integrationToken).update(phone).digest('hex')};
  const bindPhone=(userId,value)=>{const phone=normalizePhone(value);if(!validPhone(phone))fail(400,'请输入有效的中国大陆手机号');try{run('INSERT INTO user_phones VALUES(?,?,?,?) ON CONFLICT(user) DO UPDATE SET phone_hash=excluded.phone_hash,phone_last_four=excluded.phone_last_four,updated_at=excluded.updated_at',userId,phoneDigest(phone),phone.slice(-4),Date.now())}catch(error){if(String(error?.message||'').includes('UNIQUE'))fail(409,'该手机号已绑定其他小记账号');throw error}return {configured:true,masked:`*******${phone.slice(-4)}`}};
@@ -146,7 +148,7 @@ export function createApp({dbPath='server/data/app.sqlite',gamesDir,testAuth=fal
  }
  const server=http.createServer(async(req,res)=>{const requestId=randomUUID();const send=(status,body,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','X-Request-Id':requestId,...headers});res.end(JSON.stringify(body))};try{
  const url=new URL(req.url,'http://localhost');if(url.pathname.startsWith('/api/media/')){if(await content.serveMedia(req,res,url.pathname))return;return send(404,{message:'图片不存在'})}if(!url.pathname.startsWith('/api')){if(await servePublic(req,res,url.pathname))return;return send(404,{message:'页面不存在'})}const path=url.pathname.slice(4)||'/';
- let size=0;const chunks=[],gameUpload=path==='/operations/games'&&req.method==='POST',bodyLimitMb=path==='/files'?13:path==='/operations/novels'?MAX_OPERATIONS_NOVEL_BODY_MB:gameUpload?66:1;for await(const chunk of req){size+=chunk.length;if(size>bodyLimitMb*1024*1024)fail(413,'内容超过大小限制');chunks.push(chunk)}const rawBody=Buffer.concat(chunks);let uploadBytes=null,uploadName='';let b={};if(size&&path==='/files'&&req.method==='POST'){uploadBytes=/^multipart\/form-data\b/i.test(String(req.headers['content-type']||''))?multipartFile(rawBody,req.headers['content-type']):rawBody;if(uploadBytes.length>MAX_FILE_BYTES)fail(413,'内容超过大小限制')}else if(size&&gameUpload){const form=multipartForm(rawBody,req.headers['content-type']);b=form.fields;uploadBytes=form.file?.bytes||null;uploadName=form.file?.filename||''}else if(size){try{b=JSON.parse(rawBody.toString())}catch{fail(400,'请求格式错误')}}
+ let size=0;const chunks=[],gameUpload=path==='/operations/games'&&req.method==='POST',bodyLimitMb=path==='/files'?13:path==='/operations/novels'?MAX_OPERATIONS_NOVEL_BODY_MB:gameUpload?66:(path==='/ai-chat/send'||path==='/ai-chat/transcribe')?2:1;for await(const chunk of req){size+=chunk.length;if(size>bodyLimitMb*1024*1024)fail(413,'内容超过大小限制');chunks.push(chunk)}const rawBody=Buffer.concat(chunks);let uploadBytes=null,uploadName='';let b={};if(size&&path==='/files'&&req.method==='POST'){uploadBytes=/^multipart\/form-data\b/i.test(String(req.headers['content-type']||''))?multipartFile(rawBody,req.headers['content-type']):rawBody;if(uploadBytes.length>MAX_FILE_BYTES)fail(413,'内容超过大小限制')}else if(size&&gameUpload){const form=multipartForm(rawBody,req.headers['content-type']);b=form.fields;uploadBytes=form.file?.bytes||null;uploadName=form.file?.filename||''}else if(size){try{b=JSON.parse(rawBody.toString())}catch{fail(400,'请求格式错误')}}
  if(path==='/health')return send(200,{ok:true,offlineItemsSupported:true,wechatRemindersConfigured:wechatReminders.status().configured});
  if(path==='/auth/app/status'&&req.method==='GET')return send(200,{registrationEnabled:Boolean(registrationCode)});
  if(path==='/auth/test'&&req.method==='POST'){if(!testAuth)fail(404,'接口不存在');if(!['我','小金子','访客'].includes(b.name))fail(400,'无效测试账号');return send(200,session('test:'+b.name))}
@@ -196,6 +198,7 @@ if(path==='/operations/novels'&&req.method==='POST'){const title=String(b.title|
   }
   const token=(req.headers.authorization||'').replace(/^Bearer /,'');const ses=one('SELECT * FROM sessions WHERE token=? AND expires>?',hash(token),Date.now());if(!ses)fail(401,'请先登录');const user=one('SELECT * FROM users WHERE id=?',ses.user);
   if(path==='/me'&&req.method==='GET')return send(200,publicUser(user));
+  if(path.startsWith('/ai-chat/'))return send(200,await aiChat.route(user,req.method,path.slice('/ai-chat'.length),b));
   if(path==='/water/entries'&&req.method==='GET')return send(200,waterLog.list(user.id));
   if(path.startsWith('/water/entries/')&&['PUT','DELETE'].includes(req.method)){
    const id=path.slice('/water/entries/'.length);if(!/^[a-zA-Z0-9_-]{1,100}$/.test(id))fail(400,'饮水记录编号无效');

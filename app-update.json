@@ -1,5 +1,5 @@
 {
-  "nativeMinVersion": "0.10.0",
-  "releaseNotes": "首页饮水入口采用轻摇水波动效，去掉杯底阴影；App 和小程序保持一致，支持减少动态效果。",
+  "nativeMinVersion": "0.11.0",
+  "releaseNotes": "新增独立的 AI 对话，支持个人模型、图片问答和语音输入。拍照和录音需新版安装包及相应权限。",
   "mandatory": false
 }

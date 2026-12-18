@@ -5,6 +5,10 @@
       "style": { "navigationStyle": "custom", "enablePullDownRefresh": false }
     },
     {
+      "path": "pages/ai-chat/ai-chat",
+      "style": { "navigationStyle": "custom", "navigationBarTitleText": "AI 对话", "disableScroll": true, "app-plus": { "softinputMode": "adjustResize" } }
+    },
+    {
       "path": "pages/water/water",
       "style": { "navigationStyle": "custom", "navigationBarTitleText": "饮水记录" }
     },

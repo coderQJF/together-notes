@@ -1,0 +1,271 @@
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+
+const BRIDGE = 'http://127.0.0.1:8000/api/integrations/together-notes/ai/';
+const DEFAULT_MODEL = 'gpt-5.4-mini';
+const MODEL = /^gpt-[a-z0-9][a-z0-9.-]{0,78}$/;
+const NON_CHAT = /(?:^|-)(?:image|audio|realtime|transcribe|tts|search|embedding|moderation|codex)(?:-|$)/;
+const MIB = 1024 * 1024;
+const MAX_THREADS = 50;
+const MAX_MESSAGES = 100;
+
+function fail(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
+
+function fields(object, allowed) {
+  if (!object || typeof object !== 'object' || Array.isArray(object) ||
+      Object.keys(object).some(name => !allowed.includes(name))) {
+    fail(400, '请求参数无效');
+  }
+}
+
+function isChatModel(value) {
+  return typeof value === 'string' && MODEL.test(value) && !NON_CHAT.test(value);
+}
+
+function modelId(value) {
+  if (!isChatModel(value)) fail(400, '请输入有效的 GPT 对话模型名称');
+  return value;
+}
+
+// Keep the credential bound to the notes account even if two ciphertexts are swapped.
+function credentialKey(token, owner) {
+  if (!token) fail(503, '网站中转尚未配置');
+  return hkdfSync('sha256', token, owner, 'together-notes/ai-chat/v1', 32);
+}
+
+function encrypt(token, owner, key) {
+  if (typeof key !== 'string' || !/^[!-~]{8,1024}$/.test(key)) fail(400, '请检查 OpenAI API Key 的格式');
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', credentialKey(token, owner), iv);
+  cipher.setAAD(Buffer.from(owner));
+  const data = Buffer.concat([cipher.update(key, 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), data]);
+}
+
+function decrypt(token, owner, secret) {
+  if (!secret) fail(400, '请先在 AI 设置中保存自己的 OpenAI API Key');
+  const key = credentialKey(token, owner);
+  try {
+    const cipher = createDecipheriv('aes-256-gcm', key, secret.subarray(0, 12));
+    cipher.setAAD(Buffer.from(owner));
+    cipher.setAuthTag(secret.subarray(12, 28));
+    return Buffer.concat([cipher.update(secret.subarray(28)), cipher.final()]).toString('utf8');
+  } catch {
+    fail(409, '无法读取个人密钥，请重新保存 API Key');
+  }
+}
+
+function mediaBytes(data, limit) {
+  if (!data || typeof data !== 'string') fail(400, '请选择有效的媒体文件');
+  if (data.length > Math.ceil(limit / 3) * 4) fail(413, '文件过大，请压缩图片或缩短录音');
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.length > limit) fail(413, '文件过大，请压缩图片或缩短录音');
+  if (bytes.length < 12 || bytes.toString('base64') !== data) fail(400, '媒体数据无效');
+  return bytes;
+}
+
+function validateImage(image) {
+  fields(image, ['data', 'mime']);
+  const b = mediaBytes(image.data, 1.25 * MIB);
+  const valid = (
+    (image.mime === 'image/jpeg' && b.readUIntBE(0, 3) === 0xffd8ff && b.readUInt16BE(b.length - 2) === 0xffd9) ||
+    (image.mime === 'image/png' && b.length >= 45 && b.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+      b.toString('latin1', 12, 16) === 'IHDR' && b.subarray(-8, -4).toString() === 'IEND') ||
+    (image.mime === 'image/webp' && b.toString('latin1', 0, 4) === 'RIFF' && b.readUInt32LE(4) + 8 === b.length &&
+      /^WEBPVP8[ LX]$/.test(b.toString('latin1', 8, 16)))
+  );
+  if (!valid) fail(400, '请选择完整的 JPG、PNG 或 WebP 图片');
+}
+
+function validateAudio({ data, extension }) {
+  const b = mediaBytes(data, 1.4 * MIB);
+  const magic = b.toString('latin1', 0, 4);
+  const valid = (
+    (extension === 'mp3' && (magic.startsWith('ID3') || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0))) ||
+    (extension === 'wav' && magic === 'RIFF' && b.toString('latin1', 8, 12) === 'WAVE') ||
+    (extension === 'webm' && b.readUInt32BE() === 0x1a45dfa3) ||
+    (extension === 'ogg' && magic === 'OggS') ||
+    (['mp4', 'm4a'].includes(extension) && b.toString('latin1', 4, 8) === 'ftyp')
+  );
+  if (!valid) fail(400, '录音格式无效，请重新录音或改用文字');
+}
+
+// Supply only complete turns from this private conversation. Raw media never enters history.
+function context(history, text) {
+  const messages = [{ role: 'user', text }];
+  let remaining = 24_000 - text.length;
+  for (let i = history.length - 2; i >= 0 && messages.length + 2 <= 20; i -= 2) {
+    const user = history[i];
+    const input = (user.image ? '[此轮曾附图片] ' : '') + user.text;
+    const answer = history[i + 1].text;
+    if (input.length + answer.length > remaining) break;
+    messages.unshift({ role: 'user', text: input }, { role: 'assistant', text: answer });
+    remaining -= input.length + answer.length;
+  }
+  return messages;
+}
+
+export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS ai_chat_settings(' +
+      'owner TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,model TEXT NOT NULL,secret BLOB);' +
+    'CREATE TABLE IF NOT EXISTS ai_chat_threads(' +
+      'id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,' +
+      'title TEXT NOT NULL,updated_at INTEGER NOT NULL,messages TEXT NOT NULL);' +
+    'CREATE INDEX IF NOT EXISTS idx_ai_chat_threads_owner ON ai_chat_threads(owner,updated_at DESC);'
+  );
+  const active = new Set();
+  const usage = new Map();
+  const settings = owner => db.prepare('SELECT model,secret FROM ai_chat_settings WHERE owner=?').get(owner)
+    ?? { model: DEFAULT_MODEL, secret: null };
+
+  function load(owner, id) {
+    if (typeof id !== 'string') fail(400, '对话编号无效');
+    const row = db.prepare('SELECT id,title,updated_at AS updatedAt,messages FROM ai_chat_threads WHERE owner=? AND id=?').get(owner, id);
+    if (!row) fail(404, '对话不存在或已删除');
+    return { ...row, messages: JSON.parse(row.messages) };
+  }
+
+  function limit(owner) {
+    const cutoff = Date.now() - 60_000;
+    for (const [id, times] of usage) {
+      if (times.at(-1) <= cutoff) usage.delete(id);
+    }
+    const times = (usage.get(owner) || []).filter(t => t > cutoff);
+    if (times.length >= 12) fail(429, '每分钟最多请求 12 次，请稍后再试');
+    times.push(Date.now());
+    usage.set(owner, times);
+  }
+
+  async function bridge(user, action, payload, key) {
+    if (!integrationToken) fail(503, '网站中转尚未配置');
+    let response, data;
+    try {
+      response = await fetchImpl(BRIDGE + action, {
+        method: 'POST', redirect: 'error',
+        headers: { Authorization: 'Bearer ' + integrationToken, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(action === 'status' ? 3500 : 55_000),
+        body: JSON.stringify({ user_id: user.id, nickname: user.nickname, key, ...payload }),
+      });
+      data = await response.json();
+    } catch {
+      fail(502, '暂时无法连接中转服务，未自动重试，请先核对用量');
+    }
+    const sensitive = value => value.includes(integrationToken) || (key && value.includes(key));
+    if (!response.ok) {
+      // The internal bridge returns short, curated errors. Never relay provider payloads.
+      const detail = data?.detail;
+      const safe = typeof detail === 'string' && detail.length <= 160 && !sensitive(detail) && !/sk-|Bearer |[\r\n]/i.test(detail);
+      const status = [400, 403, 413, 422, 429, 503, 504].includes(response.status) ? response.status : 502;
+      fail(status, safe ? detail : '模型请求失败，请检查密钥、模型和网站中转状态');
+    }
+    if (action === 'models') {
+      if (!Array.isArray(data?.models)) fail(502, '未能获取模型列表');
+      return { models: [...new Set(data.models.filter(m => isChatModel(m) && !sensitive(m)))] };
+    }
+    if (action === 'status') return data;
+    if (typeof data?.text !== 'string' || !data.text.trim() || data.text.length > 32_000 || sensitive(data.text)) {
+      fail(502, '模型未返回有效文字');
+    }
+    return { text: data.text.trim() };
+  }
+
+  async function configuration(user) {
+    const state = await bridge(user, 'status', {}).catch(() => null);
+    const { secret, model } = settings(user.id);
+    return {
+      configured: Boolean(secret), model, online: state?.online === true, blocked: state?.blocked === true,
+      mediaLimit: Number.isSafeInteger(state?.media_limit) ? state.media_limit : 0,
+    };
+  }
+
+  async function complete(user, body, config) {
+    fields(body, ['threadId', 'text', 'model', 'image']);
+    const model = modelId(body.model ?? config.model);
+    if (typeof body.text !== 'string' || body.text.length > 4000) fail(400, '问题最多 4000 字');
+    const text = body.text.trim();
+    if (body.image != null) validateImage(body.image);
+    if (!text && !body.image) fail(400, '请输入问题或添加图片');
+    const owner = user.id;
+    const thread = body.threadId == null || body.threadId === '' ? null : load(owner, body.threadId);
+    if (!thread && db.prepare('SELECT count(*) AS n FROM ai_chat_threads WHERE owner=?').get(owner).n >= MAX_THREADS) {
+      fail(409, '最多保留 50 个对话，请先删除不需要的对话');
+    }
+    const history = thread?.messages || [];
+    if (history.length >= MAX_MESSAGES) fail(409, '本次对话已满 50 轮，请新建对话');
+    const key = decrypt(integrationToken, owner, config.secret);
+    if (text.includes(key)) fail(400, '请从问题中移除个人 API Key 后再发送');
+    limit(owner);
+    const { text: answer } = await bridge(user, 'chat', {
+      model, messages: context(history, text), image: body.image ?? undefined,
+    }, key);
+    history.push({ role: 'user', text, ...(body.image ? { image: true } : {}) }, { role: 'assistant', text: answer });
+    const id = thread?.id || randomUUID();
+    const title = thread?.title || Array.from(text.replace(/\s+/g, ' ') || '图片问答').slice(0, 32).join('');
+    const updatedAt = Date.now();
+    transaction(() => {
+      // An account, key or thread may have been removed while the model was running.
+      if (!db.prepare('SELECT 1 FROM ai_chat_settings WHERE owner=? AND secret=?').get(owner, config.secret)) {
+        fail(409, '个人配置已更改，本次回复未保存');
+      }
+      if (thread) {
+        const result = db.prepare('UPDATE ai_chat_threads SET messages=?,updated_at=? WHERE owner=? AND id=?')
+          .run(JSON.stringify(history), updatedAt, owner, id);
+        if (!result.changes) fail(404, '对话已删除');
+      } else {
+        db.prepare('INSERT INTO ai_chat_threads(id,owner,title,updated_at,messages) VALUES(?,?,?,?,?)')
+          .run(id, owner, title, updatedAt, JSON.stringify(history));
+      }
+      db.prepare('UPDATE ai_chat_settings SET model=? WHERE owner=? AND model=?').run(model, owner, config.model);
+    });
+    return { id, title, updatedAt, messages: history };
+  }
+
+  async function route(user, method, path, body) {
+    const owner = user.id;
+    if (path === '/settings' && method === 'GET') return configuration(user);
+    if (path === '/settings' && method === 'PUT') {
+      fields(body, ['model', 'key']);
+      const current = settings(owner);
+      const model = modelId(body.model ?? current.model);
+      let secret = current.secret;
+      if (body.key !== undefined) secret = body.key === '' ? null : encrypt(integrationToken, owner, body.key);
+      db.prepare('INSERT INTO ai_chat_settings(owner,model,secret) VALUES(?,?,?) ' +
+        'ON CONFLICT(owner) DO UPDATE SET model=excluded.model,secret=excluded.secret').run(owner, model, secret);
+      return configuration(user);
+    }
+    if (path === '/threads' && method === 'GET') {
+      return { threads: db.prepare('SELECT id,title,updated_at AS updatedAt FROM ai_chat_threads WHERE owner=? ORDER BY updated_at DESC,id DESC').all(owner) };
+    }
+    const thread = path.match(/^\/threads\/([^/]+)$/);
+    if (thread && method === 'GET') return load(owner, thread[1]);
+    if (thread && method === 'DELETE') {
+      if (!db.prepare('DELETE FROM ai_chat_threads WHERE owner=? AND id=?').run(owner, thread[1]).changes) fail(404, '对话不存在或已删除');
+      return { ok: true };
+    }
+    if (path === '/models' && method === 'GET') {
+      const key = decrypt(integrationToken, owner, settings(owner).secret);
+      limit(owner);
+      return bridge(user, 'models', {}, key);
+    }
+    if (method === 'POST' && (path === '/send' || path === '/transcribe')) {
+      if (active.has(owner)) fail(409, '当前账号有请求正在处理，请稍候');
+      active.add(owner);
+      try {
+        const config = settings(owner);
+        if (path === '/send') return await complete(user, body, config);
+        fields(body, ['data', 'extension']);
+        validateAudio(body);
+        const key = decrypt(integrationToken, owner, config.secret);
+        limit(owner);
+        return await bridge(user, 'transcribe', body, key);
+      } finally {
+        active.delete(owner);
+      }
+    }
+    fail(404, 'AI 对话接口不存在');
+  }
+
+  return { route };
+}
