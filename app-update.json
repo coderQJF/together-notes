@@ -1,5 +1,5 @@
 {
   "nativeMinVersion": "0.11.0",
-  "releaseNotes": "新增独立的 AI 对话，支持个人模型、图片问答和语音输入。拍照和录音需新版安装包及相应权限。",
+  "releaseNotes": "AI 对话新增生成图片和参考照片创作，发送前确认费用。可以放大、保存图片，或切回普通问答。",
   "mandatory": false
 }

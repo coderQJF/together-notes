@@ -7,6 +7,7 @@ const NON_CHAT = /(?:^|-)(?:image|audio|realtime|transcribe|tts|search|embedding
 const MIB = 1024 * 1024;
 const MAX_THREADS = 50;
 const MAX_MESSAGES = 100;
+const MAX_GENERATED_IMAGES = 50;
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -65,9 +66,9 @@ function mediaBytes(data, limit) {
   return bytes;
 }
 
-function validateImage(image) {
+function validateImage(image, limit = 1.25 * MIB) {
   fields(image, ['data', 'mime']);
-  const b = mediaBytes(image.data, 1.25 * MIB);
+  const b = mediaBytes(image.data, limit);
   const valid = (
     (image.mime === 'image/jpeg' && b.readUIntBE(0, 3) === 0xffd8ff && b.readUInt16BE(b.length - 2) === 0xffd9) ||
     (image.mime === 'image/png' && b.length >= 45 && b.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
@@ -76,6 +77,7 @@ function validateImage(image) {
       /^WEBPVP8[ LX]$/.test(b.toString('latin1', 8, 16)))
   );
   if (!valid) fail(400, '请选择完整的 JPG、PNG 或 WebP 图片');
+  return b;
 }
 
 function validateAudio({ data, extension }) {
@@ -113,7 +115,11 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     'CREATE TABLE IF NOT EXISTS ai_chat_threads(' +
       'id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,' +
       'title TEXT NOT NULL,updated_at INTEGER NOT NULL,messages TEXT NOT NULL);' +
-    'CREATE INDEX IF NOT EXISTS idx_ai_chat_threads_owner ON ai_chat_threads(owner,updated_at DESC);'
+    'CREATE INDEX IF NOT EXISTS idx_ai_chat_threads_owner ON ai_chat_threads(owner,updated_at DESC);' +
+    'CREATE TABLE IF NOT EXISTS ai_chat_images(' +
+      'id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES ai_chat_threads(id) ON DELETE CASCADE,' +
+      'jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 12 AND 2097152));' +
+    'CREATE INDEX IF NOT EXISTS idx_ai_chat_images_thread ON ai_chat_images(thread_id);'
   );
   const active = new Set();
   const usage = new Map();
@@ -125,6 +131,12 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     const row = db.prepare('SELECT id,title,updated_at AS updatedAt,messages FROM ai_chat_threads WHERE owner=? AND id=?').get(owner, id);
     if (!row) fail(404, '对话不存在或已删除');
     return { ...row, messages: JSON.parse(row.messages) };
+  }
+
+  function checkImageQuota(owner) {
+    const { n } = db.prepare('SELECT count(*) AS n FROM ai_chat_threads t ' +
+      'JOIN ai_chat_images i ON i.thread_id=t.id WHERE t.owner=?').get(owner);
+    if (n >= MAX_GENERATED_IMAGES) fail(409, '最多保留 50 张生成图片，请先删除含有旧图片的对话');
   }
 
   function limit(owner) {
@@ -145,7 +157,7 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       response = await fetchImpl(BRIDGE + action, {
         method: 'POST', redirect: 'error',
         headers: { Authorization: 'Bearer ' + integrationToken, 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(action === 'status' ? 3500 : 55_000),
+        signal: AbortSignal.timeout(action === 'status' ? 3500 : action === 'draw' ? 58_000 : 55_000),
         body: JSON.stringify({ user_id: user.id, nickname: user.nickname, key, ...payload }),
       });
       data = await response.json();
@@ -165,6 +177,18 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       return { models: [...new Set(data.models.filter(m => isChatModel(m) && !sensitive(m)))] };
     }
     if (action === 'status') return data;
+    if (action === 'draw') {
+      let jpeg;
+      try {
+        if (data?.mime === 'image/jpeg') jpeg = validateImage(data, 2 * MIB);
+      } catch {
+        // A malformed provider result may already have been billed. Never retry it.
+      }
+      if (!jpeg || jpeg.includes(key) || jpeg.includes(integrationToken)) {
+        fail(502, '未收到有效的生成图片，未自动重试，请先核对用量');
+      }
+      return jpeg;
+    }
     if (typeof data?.text !== 'string' || !data.text.trim() || data.text.length > 32_000 || sensitive(data.text)) {
       fail(502, '模型未返回有效文字');
     }
@@ -181,10 +205,12 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
   }
 
   async function complete(user, body, config) {
-    fields(body, ['threadId', 'text', 'model', 'image']);
+    fields(body, ['threadId', 'text', 'model', 'image', 'draw']);
+    if (body.draw !== undefined && typeof body.draw !== 'boolean') fail(400, '生图参数无效');
     const model = modelId(body.model ?? config.model);
     if (typeof body.text !== 'string' || body.text.length > 4000) fail(400, '问题最多 4000 字');
     const text = body.text.trim();
+    if (body.draw && !text) fail(400, '请描述想生成的图片');
     if (body.image != null) validateImage(body.image);
     if (!text && !body.image) fail(400, '请输入问题或添加图片');
     const owner = user.id;
@@ -196,11 +222,20 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     if (history.length >= MAX_MESSAGES) fail(409, '本次对话已满 50 轮，请新建对话');
     const key = decrypt(integrationToken, owner, config.secret);
     if (text.includes(key)) fail(400, '请从问题中移除个人 API Key 后再发送');
+    if (body.draw) checkImageQuota(owner);
     limit(owner);
-    const { text: answer } = await bridge(user, 'chat', {
-      model, messages: context(history, text), image: body.image ?? undefined,
-    }, key);
-    history.push({ role: 'user', text, ...(body.image ? { image: true } : {}) }, { role: 'assistant', text: answer });
+    const image = body.image ?? undefined;
+    const reply = { role: 'assistant' };
+    let jpeg;
+    if (body.draw) {
+      jpeg = await bridge(user, 'draw', { prompt: text, image }, key);
+      reply.text = '图片已生成。';
+      reply.generatedImage = randomUUID();
+    } else {
+      const answer = await bridge(user, 'chat', { model, messages: context(history, text), image }, key);
+      reply.text = answer.text;
+    }
+    history.push({ role: 'user', text, ...(image ? { image: true } : {}) }, reply);
     const id = thread?.id || randomUUID();
     const title = thread?.title || Array.from(text.replace(/\s+/g, ' ') || '图片问答').slice(0, 32).join('');
     const updatedAt = Date.now();
@@ -217,7 +252,12 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
         db.prepare('INSERT INTO ai_chat_threads(id,owner,title,updated_at,messages) VALUES(?,?,?,?,?)')
           .run(id, owner, title, updatedAt, JSON.stringify(history));
       }
-      db.prepare('UPDATE ai_chat_settings SET model=? WHERE owner=? AND model=?').run(model, owner, config.model);
+      if (jpeg) {
+        checkImageQuota(owner);
+        db.prepare('INSERT INTO ai_chat_images(id,thread_id,jpeg) VALUES(?,?,?)').run(reply.generatedImage, id, jpeg);
+      } else {
+        db.prepare('UPDATE ai_chat_settings SET model=? WHERE owner=? AND model=?').run(model, owner, config.model);
+      }
     });
     return { id, title, updatedAt, messages: history };
   }
@@ -237,6 +277,13 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     }
     if (path === '/threads' && method === 'GET') {
       return { threads: db.prepare('SELECT id,title,updated_at AS updatedAt FROM ai_chat_threads WHERE owner=? ORDER BY updated_at DESC,id DESC').all(owner) };
+    }
+    const image = path.match(/^\/images\/([^/]+)$/);
+    if (image && method === 'GET') {
+      const row = db.prepare('SELECT i.jpeg FROM ai_chat_images i JOIN ai_chat_threads t ON t.id=i.thread_id ' +
+        'WHERE i.id=? AND t.owner=?').get(image[1], owner);
+      if (!row) fail(404, '图片不存在或已删除');
+      return { data: Buffer.from(row.jpeg).toString('base64'), mime: 'image/jpeg' };
     }
     const thread = path.match(/^\/threads\/([^/]+)$/);
     if (thread && method === 'GET') return load(owner, thread[1]);

@@ -90,7 +90,7 @@ function date(value: number) {
         <view v-if="panel === 'models'" class="inner">
           <view class="row field"><text>OpenAI API Key</text><button v-if="config.configured" class="danger" :disabled="pending" @click="removeKey">移除密钥</button></view>
           <input v-model="key" password aria-label="API Key" :maxlength="1024" :placeholder="config.configured ? '已保存，留空保持不变' : '输入自己的 sk-… 密钥'" />
-          <text class="note">密钥加密保存在你的小记账号下，跨设备同步。问答和语音转写都由你的 OpenAI 账号付费。</text>
+          <text class="note">密钥加密保存在你的小记账号下，跨设备同步。问答、语音转写和图片生成均由你的 OpenAI 账号付费。</text>
           <view class="row field"><text>模型名称</text>
             <button v-if="config.configured" :disabled="reading || pending" @click="read">{{ reading ? '获取中…' : '刷新列表' }}</button>
           </view>
@@ -101,7 +101,7 @@ function date(value: number) {
           </view>
         </view>
         <view v-else class="inner">
-          <text class="note">仅自己可见，历史记录只保留文字。</text>
+          <text class="note">仅自己可见，保留文字和生成图片，不保留上传原图。</text>
           <view v-for="t in threads" :key="t.id" class="row item">
             <button class="title" :class="{current:activeId === t.id}" :disabled="pending" @click="openThread(t.id)">
               <text>{{ t.title }}</text><text class="time">{{ date(t.updatedAt) }}</text>
@@ -113,7 +113,7 @@ function date(value: number) {
       </scroll-view>
       <view v-if="error" class="error">{{ error }}</view>
       <view v-if="panel === 'models'" class="bottom">
-        <text class="note">请求经站长电脑中转至 OpenAI，请勿发送敏感信息。小记不保存图片和录音原件。</text>
+        <text class="note">请求经站长电脑中转至 OpenAI，请勿发送敏感信息。小记不保存上传原图和录音，生成的图片会随对话保存。</text>
         <button class="primary" aria-label="保存设置" :disabled="pending || !model.trim() || (!config.configured && !key.trim())" @click="save()">{{ pending ? '保存中…' : '保存设置' }}</button>
       </view>
     </view>

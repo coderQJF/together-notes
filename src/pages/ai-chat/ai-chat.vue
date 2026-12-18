@@ -4,6 +4,8 @@ import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import SubpageHeader from '@/components/SubpageHeader.vue'
 import ChatIcon from '@/components/ChatIcon.vue'
 import ChatPanel from '@/features/ai-chat/ChatPanel.vue'
+import GeneratedImage from '@/features/ai-chat/GeneratedImage.vue'
+import { imageIntent } from '@/features/ai-chat/image-intent'
 import { chooseChatImage, createVoiceRecorder, imageFromFile, type ChatImage, type VoiceRecorder } from '@/features/ai-chat/media'
 import type { Settings, Thread } from '@/features/ai-chat/types'
 import { isGuestSession, openAccountLogin, request } from '@/services/api'
@@ -15,6 +17,10 @@ const ready = ref(false)
 const panel = ref<'models'|'history'|''>('')
 const draft = ref('')
 const photo = shallowRef<ChatImage>()
+const lastPhoto = shallowRef<ChatImage>()
+const mode = ref<'auto'|'image'|'text'>('auto')
+const drawing = computed(() => mode.value === 'image' || (mode.value === 'auto' && imageIntent(draft.value)))
+const confirming = ref(false)
 const preview = computed(() => photo.value ? photo.value.preview || 'data:' + photo.value.mime + ';base64,' + photo.value.data : '')
 const thread = shallowRef<Thread>()
 const sessionImages = ref<Record<number, string>>({})
@@ -45,7 +51,7 @@ const visibleMessages = computed(() => {
 })
 const attachments = ref(false)
 const state = ref<'idle'|'preparing'|'recording'|'transcribing'|'sending'|'selecting'>('idle')
-const busy = computed(() => state.value !== 'idle')
+const busy = computed(() => confirming.value || state.value !== 'idle')
 const notice = ref('')
 const destination = ref('')
 const seconds = ref(0)
@@ -88,6 +94,9 @@ function reset(value?: Thread) {
   pageOffset.value = 0
   thread.value = value
   draft.value = ''
+  mode.value = 'auto'
+  lastPhoto.value = undefined
+  confirming.value = false
   photo.value = undefined
   sessionImages.value = {}
   notice.value = ''
@@ -103,6 +112,7 @@ function navigate(value?: Thread) {
 function removed(id: string) {
   if (thread.value?.id === id) {
     thread.value = undefined
+    lastPhoto.value = undefined
     sessionImages.value = {}
   }
 }
@@ -165,26 +175,54 @@ async function bottom(offset = 0) {
   await nextTick()
   destination.value = 'chat-end'
 }
+function startDrawing(reuse = false) {
+  if (busy.value) return
+  if (reuse && lastPhoto.value) photo.value = lastPhoto.value
+  mode.value = 'image'
+  attachments.value = false
+  notice.value = ''
+}
+function confirmDrawing(hasPhoto: boolean): Promise<boolean> {
+  return new Promise(resolve => uni.showModal({
+    title: hasPhoto ? '根据这张照片生成新图？' : '生成一张图片？',
+    content: '将使用 GPT Image Flare 生成 1 张图片，费用从你的 OpenAI 额度扣除。结果随对话保存。' + (hasPhoto ? '本次上传的原图不保存。' : '仅使用本次文字，不含历史照片。'),
+    confirmText: '生成图片',
+    cancelText: '取消',
+    success: res => resolve(Boolean(res.confirm)),
+    fail: () => resolve(false),
+  }))
+}
 async function send() {
   const text = draft.value.trim()
   const image = photo.value
   if ((!text && !image) || !canUse()) return
+  const owner = session
+  const draw = drawing.value
+  if (draw) {
+    if (!text) { notice.value = '请描述想要生成的图片'; return }
+    confirming.value = true
+    const agreed = await confirmDrawing(Boolean(image))
+    confirming.value = false
+    if (!agreed || !active() || session !== owner) return
+  }
   state.value = 'sending'
   notice.value = ''
   attachments.value = false
   void bottom()
-  const owner = session
   try {
     const result = await request<Thread>('/ai-chat/send','POST',{
       threadId: thread.value?.id, model: config.value.model, text,
+      ...(draw ? {draw: true} : {}),
       image: image && {data: image.data, mime: image.mime},
     }, {timeout:62000})
     if (session !== owner || !active()) return
     if (image) {
-      // Keep just the last thumbnail in memory. History contains no image bytes.
+      // Only the latest upload is available for reuse until this thread closes.
+      lastPhoto.value = image
       sessionImages.value = { [result.messages.length - 2]: preview.value }
     }
     thread.value = result
+    mode.value = 'auto'
     draft.value = ''
     photo.value = undefined
   } catch (e) { if (session === owner) fail(e) }
@@ -282,19 +320,21 @@ function copy(data: string) { uni.setClipboardData({data}) }
         <button v-if="pageOffset + 1 < ranges.length" @click="bottom(pageOffset + 1)">查看更早的对话</button>
         <!-- #endif -->
         <view v-for="message in visibleMessages" :key="message.index" class="turn" :class="message.role">
-          <view v-if="message.role === 'assistant'" class="byline"><ChatIcon name="spark"/><text>小记 AI</text><button aria-label="复制回复" @click="copy(message.text)"><ChatIcon name="copy"/></button></view>
-          <view class="bubble">
+          <view v-if="message.role === 'assistant'" class="byline"><ChatIcon name="spark"/><text>{{ message.generatedImage ? '小记 AI · 生成图片' : '小记 AI' }}</text><button v-if="!message.generatedImage" aria-label="复制回复" @click="copy(message.text)"><ChatIcon name="copy"/></button></view>
+          <GeneratedImage v-if="message.generatedImage" :key="message.generatedImage" :image-id="message.generatedImage"/>
+          <view v-else class="bubble">
             <image v-if="sessionImages[message.index]" class="sent-image" :src="sessionImages[message.index]" mode="widthFix"/>
             <text v-else-if="message.image" class="image-tag">图片 · 未保留原图</text>
             <text selectable>{{ message.text }}</text>
           </view>
+          <button v-if="sessionImages[message.index] && !photo && !busy" class="reuse" @click="startDrawing(true)">用这张图创作</button>
         </view>
         <!-- #ifdef MP-WEIXIN -->
         <button v-if="pageOffset > 0" @click="bottom(pageOffset - 1)">查看更新的对话</button>
         <!-- #endif -->
         <view v-if="state === 'sending'" class="turn user">
           <view class="bubble"><image v-if="preview" class="sent-image" :src="preview" mode="widthFix"/><text>{{ draft }}</text></view>
-          <view class="byline waiting"><ChatIcon name="spark"/>正在思考…</view>
+          <view class="byline waiting"><ChatIcon name="spark"/>{{ drawing ? '正在生成图片，请稍候…' : '正在思考…' }}</view>
         </view>
       </view>
       <view id="chat-end" class="end"/>
@@ -302,15 +342,20 @@ function copy(data: string) { uni.setClipboardData({data}) }
     <view class="composer">
       <view v-if="notice" class="notice"><text>{{ notice }}</text><button aria-label="关闭提示" @click="notice = ''"><ChatIcon name="close"/></button></view>
       <text v-else-if="!welcome && status" class="caption">{{ status }}</text>
-      <view v-if="welcome && !draft && !photo && !busy && !attachments" class="prompts">
+      <view v-if="welcome && !draft && !photo && !busy && !attachments && !drawing" class="prompts">
         <button @click="choose('camera')"><ChatIcon name="camera"/>拍图提问</button>
+        <button @click="startDrawing()">生成图片</button>
         <button @click="prompt('请帮我润色这段文字，保留原意和语气。')">帮我润色</button>
-        <button @click="prompt('请帮我规划一份旅行日程，先问我目的地、天数和预算。')">规划行程</button>
       </view>
       <view class="card">
+        <view v-if="drawing && state !== 'sending'" class="draw-mode">
+          <ChatIcon name="spark"/><text>{{photo ? '参考照片生图' : '文字生图'}} · 单独计费</text>
+          <button :disabled="busy" @click="mode = 'text'">改为问答</button>
+        </view>
         <view v-if="photo && state !== 'sending'" class="photo">
           <image mode="aspectFill" :src="preview"/>
           <button aria-label="移除图片" :disabled="busy" @click="photo = undefined"><ChatIcon name="close"/></button>
+          <button v-if="!drawing" class="draw-photo" :disabled="busy" @click="startDrawing()">用这张图创作</button>
         </view>
         <view v-if="state === 'recording' || state === 'preparing'" class="record">
           <button aria-label="取消录音" @click="cancelVoice">取消</button>
@@ -319,14 +364,15 @@ function copy(data: string) { uni.setClipboardData({data}) }
         </view>
         <view v-else class="input-row">
           <button aria-label="添加图片" :class="{lit:attachments}" :disabled="busy" @click="attachments = !attachments"><ChatIcon :name="attachments ? 'close' : 'add'"/></button>
-          <textarea v-if="!busy && !panel" v-model="draft" class="write" aria-label="输入消息" :maxlength="4000" auto-height :show-confirm-bar="false" confirm-type="send" :placeholder="photo ? '想问这张图什么？' : '输入消息…'" @confirm="send" @focus="attachments = false"/>
+          <textarea v-if="!busy && !panel" v-model="draft" class="write" aria-label="输入消息" :maxlength="4000" auto-height :show-confirm-bar="false" confirm-type="send" :placeholder="drawing ? '描述你想要的画面…' : photo ? '想问这张图什么？' : '输入消息…'" @confirm="send" @focus="attachments = false"/>
           <text v-else class="working">{{ state === 'transcribing' ? '正在转成文字…' : state === 'sending' ? '等待回复…' : state === 'selecting' ? '正在选择图片…' : '输入消息…' }}</text>
           <button aria-label="语音输入" :disabled="busy" @click="voice"><ChatIcon name="mic"/></button>
-          <button class="send" aria-label="发送消息" :disabled="busy || (!draft.trim() && !photo)" @click="send"><ChatIcon name="send"/></button>
+          <button class="send" :aria-label="drawing ? '生成图片' : '发送消息'" :disabled="busy || (!draft.trim() && (!photo || drawing))" @click="send"><ChatIcon :name="drawing ? 'spark' : 'send'"/></button>
         </view>
         <view v-if="attachments" class="options">
           <button @click="choose('camera')"><ChatIcon name="camera"/>相机</button>
           <button @click="choose('album')"><ChatIcon name="album"/>相册</button>
+          <button v-if="!drawing" @click="startDrawing()"><ChatIcon name="spark"/>生成图片</button>
         </view>
       </view>
       <text class="foot">仅自己可见 · AI 生成的内容请注意核实</text>
@@ -386,6 +432,11 @@ button[disabled]{background:transparent;color:inherit;opacity:.5}
 .photo{width:82px;height:82px;position:relative;margin:4px 0 8px 6px}
 .photo image{width:100%;height:100%;border-radius:15px}
 .photo button{position:absolute;right:-12px;top:-12px;background:radial-gradient(circle,#39301ddb 48%,transparent 50%);color:white}
+.photo .draw-photo{left:96px;right:auto;top:19px;width:122px;background:#f8f2e2;color:#6d5324;border-radius:14px}
+.draw-mode{display:flex;align-items:center;gap:5px;color:#765927;font-size:13px;padding:0 5px 0 9px;border-radius:14px;background:#fdf6df;margin-bottom:6px}
+.draw-mode button,.reuse{font-size:13px;color:#73500d;text-decoration:underline;text-underline-offset:3px}
+.draw-mode button{margin-left:auto;padding:0 5px}
+.options button{flex-direction:column;font-size:13px}
 .record{justify-content:space-between;gap:6px;color:#87584a;font-size:14px}
 .stop{background:#fae1d8;color:#953e2e}
 .foot{display:block;text-align:center;margin-top:10px;color:#887c6b;font-size:11px;line-height:16px}
