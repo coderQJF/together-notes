@@ -18,6 +18,31 @@ const photo = shallowRef<ChatImage>()
 const preview = computed(() => photo.value ? photo.value.preview || 'data:' + photo.value.mime + ';base64,' + photo.value.data : '')
 const thread = shallowRef<Thread>()
 const sessionImages = ref<Record<number, string>>({})
+const pageOffset = ref(0)
+const ranges = computed(() => {
+  const rows = thread.value?.messages || []
+  const result: { start: number; end: number }[] = []
+  let end = rows.length
+  // #ifdef MP-WEIXIN
+  // Bound the payload of a single WeChat setData, keeping each question and answer together.
+  let length = 0
+  for (let i = rows.length - 2; i >= 0; i -= 2) {
+    const pair = rows[i].text.length + rows[i + 1].text.length
+    if (length && length + pair > 96000) {
+      result.push({start: i + 2, end})
+      end = i + 2
+      length = 0
+    }
+    length += pair
+  }
+  // #endif
+  result.push({start: 0, end})
+  return result
+})
+const visibleMessages = computed(() => {
+  const {start, end} = ranges.value[pageOffset.value] || ranges.value[0]
+  return (thread.value?.messages || []).slice(start, end).map((row, i) => ({...row, index: start + i}))
+})
 const attachments = ref(false)
 const state = ref<'idle'|'preparing'|'recording'|'transcribing'|'sending'|'selecting'>('idle')
 const busy = computed(() => state.value !== 'idle')
@@ -60,6 +85,7 @@ async function reload() {
 function active() { return session === (uni.getStorageSync('session') || '') }
 function reset(value?: Thread) {
   panel.value = ''
+  pageOffset.value = 0
   thread.value = value
   draft.value = ''
   photo.value = undefined
@@ -133,7 +159,8 @@ function canUse() {
   if (!config.value.configured) { showPanel('models'); return false }
   return true
 }
-async function bottom() {
+async function bottom(offset = 0) {
+  pageOffset.value = offset
   destination.value = ''
   await nextTick()
   destination.value = 'chat-end'
@@ -251,14 +278,20 @@ function copy(data: string) { uni.setClipboardData({data}) }
         <button v-if="guest || (!config.configured && ready)" class="bind" @click="showPanel('models')">{{ guest ? '登录小记' : '配置个人密钥' }}</button>
       </view>
       <view v-else class="stream">
-        <view v-for="(message, i) in thread?.messages" :key="i" class="turn" :class="message.role">
+        <!-- #ifdef MP-WEIXIN -->
+        <button v-if="pageOffset + 1 < ranges.length" @click="bottom(pageOffset + 1)">查看更早的对话</button>
+        <!-- #endif -->
+        <view v-for="message in visibleMessages" :key="message.index" class="turn" :class="message.role">
           <view v-if="message.role === 'assistant'" class="byline"><ChatIcon name="spark"/><text>小记 AI</text><button aria-label="复制回复" @click="copy(message.text)"><ChatIcon name="copy"/></button></view>
           <view class="bubble">
-            <image v-if="sessionImages[i]" class="sent-image" :src="sessionImages[i]" mode="widthFix"/>
+            <image v-if="sessionImages[message.index]" class="sent-image" :src="sessionImages[message.index]" mode="widthFix"/>
             <text v-else-if="message.image" class="image-tag">图片 · 未保留原图</text>
             <text selectable>{{ message.text }}</text>
           </view>
         </view>
+        <!-- #ifdef MP-WEIXIN -->
+        <button v-if="pageOffset > 0" @click="bottom(pageOffset - 1)">查看更新的对话</button>
+        <!-- #endif -->
         <view v-if="state === 'sending'" class="turn user">
           <view class="bubble"><image v-if="preview" class="sent-image" :src="preview" mode="widthFix"/><text>{{ draft }}</text></view>
           <view class="byline waiting"><ChatIcon name="spark"/>正在思考…</view>

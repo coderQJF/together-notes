@@ -26,6 +26,22 @@ function cancelled() {
   return error
 }
 
+// #ifdef MP-WEIXIN
+function wechatPermissionMessage(error: unknown, permission: '相机' | '相册' | '麦克风') {
+  const detail = error as { errno?: number; errMsg?: string; message?: string } | undefined
+  const message = detail?.errMsg || detail?.message || String(error || '')
+  if (Number(detail?.errno) === 112 || /not declared in the privacy|隐私.*未声明|未声明.*隐私/i.test(message)) {
+    return `小程序尚未声明${permission}用途，请联系管理员补充微信小程序《用户隐私保护指引》。`
+  }
+  if (/privacy|隐私/i.test(message)) {
+    return '尚未同意小程序《用户隐私保护指引》，请重试并按微信提示授权，或用文字提问。'
+  }
+  if (/auth(?:orization)? deny|denied|not authori[sz]ed|not granted|拒绝|未授权/i.test(message)) {
+    return `${permission}未授权，请检查小程序设置和手机系统中微信的${permission}权限。`
+  }
+}
+// #endif
+
 function byteCount(data: string) {
   return data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
 }
@@ -37,6 +53,10 @@ export async function chooseChatImage(source: 'camera' | 'album'): Promise<ChatI
       success: resolve,
       fail: error => {
         if (/cancel|取消/i.test(error.errMsg)) return reject(cancelled())
+        // #ifdef MP-WEIXIN
+        const message = wechatPermissionMessage(error, source === 'camera' ? '相机' : '相册')
+        if (message) return reject(new Error(message))
+        // #endif
         reject(new Error(source === 'camera' ? '无法拍照，请检查相机权限或从相册选择' : '无法选择图片，请检查相册权限'))
       },
     })
@@ -227,7 +247,7 @@ function browserVoice(): VoiceSession {
 // UniApp exposes one recorder for the whole runtime. Bind listeners just once,
 // including on WeChat versions that expose no way to unregister them.
 let manager: UniApp.RecorderManager | undefined
-let owner: { start(): void; end(path?: string): void } | undefined
+let owner: { start(): void; end(path?: string, error?: unknown): void } | undefined
 
 function nativeManager() {
   if (manager) return manager
@@ -235,13 +255,14 @@ function nativeManager() {
   const device = uni.getRecorderManager()
   device.onStart(() => owner ? owner.start() : device.stop())
   device.onStop(({ tempFilePath }) => owner?.end(tempFilePath))
-  device.onError(() => owner?.end())
+  device.onError(error => owner?.end(undefined, error))
   manager = device
   return device
 }
 
 function nativeVoice(): VoiceSession {
   const device = nativeManager()
+  let failureMessage = MIC_ERROR
   let aborted = false
   let recording = false
   let ended = false
@@ -257,7 +278,7 @@ function nativeVoice(): VoiceSession {
       if (aborted) requestStop()
       else resolveStart()
     },
-    end(path = '') {
+    end(path = '', error?: unknown) {
       if (ended) return
       if (timeout !== undefined) clearTimeout(timeout)
       owner = undefined
@@ -268,7 +289,10 @@ function nativeVoice(): VoiceSession {
         try { device.stop() } catch {}
       }
       // #endif
-      if (!recording) rejectStart(aborted ? cancelled() : new Error(MIC_ERROR))
+      // #ifdef MP-WEIXIN
+      failureMessage = wechatPermissionMessage(error, '麦克风') || MIC_ERROR
+      // #endif
+      if (!recording) rejectStart(aborted ? cancelled() : new Error(failureMessage))
       if (aborted) releaseTemp(path)
       resolvePath(path)
     },
@@ -290,8 +314,8 @@ function nativeVoice(): VoiceSession {
       owner = events
       try {
         device.start({ duration: 50000, format: 'mp3', sampleRate: 16000, numberOfChannels: 1, encodeBitRate: 48000 })
-      } catch {
-        events.end()
+      } catch (error) {
+        events.end(undefined, error)
       }
       return started
     },
@@ -299,7 +323,7 @@ function nativeVoice(): VoiceSession {
       requestStop()
       const path = await result
       if (aborted) throw cancelled()
-      if (!path) throw new Error(MIC_ERROR)
+      if (!path) throw new Error(failureMessage)
       try {
         const data = await readLocal(path).catch(() => { throw new Error('读取录音失败') })
         if (!data) throw new Error('录音为空，请多说几秒')

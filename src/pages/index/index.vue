@@ -220,7 +220,12 @@ onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('blur
    <view class="feed-controls" :class="{'selection-controls-muted':selectionMode}">
     <view class="eyebrow">{{today}}<text>{{user.partner?'我们的双人空间':'我的小空间'}}</text></view>
     <view class="feed-heading"><view class="feed-heading-copy"><text class="headline">{{page==='notes'?'随手记下。':'别忘了这些小事。'}}</text><text class="muted block">{{page==='notes'?'你的想法，我们的日常。':'待办有安排，生活有期待。'}}</text></view><button v-if="!selectionMode && page==='notes'" class="water-entry" aria-label="饮水记录" @click="openWater"><WaterCupIcon /></button></view>
-    <input class="search" v-model="query" :disabled="selectionMode" placeholder="搜索标题或内容" @focus="keyboardOpen=true" @blur="keyboardOpen=false"/>
+    <view class="feed-search">
+     <input class="search" v-model="query" :disabled="selectionMode" placeholder="搜索标题或内容" @focus="keyboardOpen=true" @blur="keyboardOpen=false"/>
+     <!-- #ifdef MP-WEIXIN -->
+     <ChatEntry v-if="!selectionMode && page==='notes'" @open="openChat"/>
+     <!-- #endif -->
+    </view>
     <JellyTabs v-if="page==='notes'" :model-value="scope" class="page-tabs" :options="noteScopeTabs" aria-label="筛选小记" @change="selectNoteScope" />
     <JellyTabs v-else class="page-tabs" :model-value="category" :options="reminderTabs" aria-label="提醒分类" @change="selectReminderCategory" />
    </view>
@@ -318,5 +323,7 @@ onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('blur
 /* #endif */
 /* #ifdef MP-WEIXIN */
 .shell{padding-top:calc(8px + var(--status-bar-height))}.header{padding-right:96px}
+.feed-search{display:flex;align-items:center;gap:10px;margin:25px 0 15px}
+.feed-search .search{flex:1;min-width:0;margin:0}
 /* #endif */
 </style>
