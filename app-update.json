@@ -1,5 +1,6 @@
 {
   "nativeMinVersion": "0.11.0",
-  "releaseNotes": "在 AI 对话里直接说想画什么，或发张照片接着改图，默认使用高画质。额度不足和电脑中转断开时会分别提示。",
+  "nativeRuntimeVersion": "5.26",
+  "releaseNotes": "修复启动时提示编译版本和手机端 SDK 不匹配的问题。请点“立即重启”使更新生效，无需卸载。",
   "mandatory": false
 }

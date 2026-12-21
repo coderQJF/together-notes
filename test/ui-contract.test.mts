@@ -264,7 +264,7 @@ test('games are App-only, componentized, and never bundle a Pokemon ROM', async 
   assert.match(nativeActivity, /RETRO_DEVICE_ID_JOYPAD_MASK/)
   assert.match(nativeActivity, /retro_get_memory_data\(RETRO_MEMORY_SAVE_RAM\)/)
   assert.match(nativeNotices, /Mozilla Public License 2\.0/)
-  assert.match(packageJson, /"postbuild:app": "node scripts\/verify-no-app-game-runtime\.mjs app"/)
+  assert.equal(JSON.parse(packageJson).scripts['postbuild:app'], 'node scripts/verify-no-app-game-runtime.mjs app && node scripts/verify-app-build.mjs')
   assert.match(packageJson, /"postbuild:h5": "node scripts\/verify-no-app-game-runtime\.mjs h5"/)
   assert.match(packageJson, /"postbuild:mp-weixin": "node scripts\/verify-no-app-game-runtime\.mjs mp-weixin && node scripts\/verify-mp-cards\.mjs"/)
   assert.match(crossPlatformGuard, /'h5', 'mp-weixin', 'app'/)
