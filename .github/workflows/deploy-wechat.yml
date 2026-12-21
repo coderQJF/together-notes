@@ -6,6 +6,9 @@ on:
     paths:
       - src/**
       - scripts/configure-wechat.mjs
+      - scripts/compile-wechat-js.mjs
+      - scripts/wechat-compile-settings.mjs
+      - scripts/verify-mp-cards.mjs
       - scripts/upload-wechat.mjs
       - package.json
       - package-lock.json
