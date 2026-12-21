@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 
 const BRIDGE = 'http://127.0.0.1:8000/api/integrations/together-notes/ai/';
 const DEFAULT_MODEL = 'gpt-5.4-mini';
@@ -8,9 +8,43 @@ const MIB = 1024 * 1024;
 const MAX_THREADS = 50;
 const MAX_MESSAGES = 100;
 const MAX_GENERATED_IMAGES = 50;
+const MAX_JOBS = 512;
+const MAX_PENDING_JOBS = 16;
+const JOB_TTL = 15 * 60_000;
+const DRAW_TIMEOUT = 190_000;
 
-function fail(status, message) {
-  throw Object.assign(new Error(message), { status });
+export class AiChatError extends Error {
+  constructor(status, message, code = 'HTTP_' + status) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function fail(status, message, code) {
+  throw new AiChatError(status, message, code);
+}
+
+// A bad OpenAI key must not return the 401 reserved for an expired notes login.
+const BRIDGE_ERRORS = new Map([
+  ['quota_exhausted', [402, 'OpenAI API 额度不足，请检查余额和支出上限']],
+  ['invalid_key', [400, 'OpenAI API Key 无效或已失效，请在模型设置中更新']],
+  ['rate_limited', [429, 'OpenAI 请求过于频繁，请稍后再试']],
+  ['relay_offline', [503, '中转电脑离线，请联系站长启动中转助手']],
+  ['relay_proxy_unavailable', [503, '中转电脑的网络代理连接失败，请检查代理是否运行。']],
+  ['relay_busy', [503, '中转服务繁忙，请稍后再试']],
+  ['relay_blocked', [403, '此账号的网站中转权限已暂停，请联系站长']],
+  ['permission_denied', [403, '当前 OpenAI 项目没有访问该模型的权限']],
+  ['provider_slow', [504, '等待模型响应超时，请先查看对话历史，避免重复发送']],
+  ['network_error', [502, '中转网络连接异常，未自动重试']],
+  ['content_rejected', [400, '模型拒绝了这次请求，请修改描述或换一张参考图']],
+  ['invalid_request', [400, '模型请求参数无效，请检查输入和附件']],
+  ['provider_error', [502, '模型服务异常，未自动重试']],
+]);
+
+function bridgeFailure(code, message) {
+  const [status, fallback] = BRIDGE_ERRORS.get(code);
+  fail(status, message || fallback, code);
 }
 
 function fields(object, allowed) {
@@ -99,7 +133,7 @@ function context(history, text) {
   let remaining = 24_000 - text.length;
   for (let i = history.length - 2; i >= 0 && messages.length + 2 <= 20; i -= 2) {
     const user = history[i];
-    const input = (user.image ? '[此轮曾附图片] ' : '') + user.text;
+    const input = (user.image || user.referenceId ? '[此轮曾附图片] ' : '') + user.text;
     const answer = history[i + 1].text;
     if (input.length + answer.length > remaining) break;
     messages.unshift({ role: 'user', text: input }, { role: 'assistant', text: answer });
@@ -119,7 +153,11 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     'CREATE TABLE IF NOT EXISTS ai_chat_images(' +
       'id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES ai_chat_threads(id) ON DELETE CASCADE,' +
       'jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 12 AND 2097152));' +
-    'CREATE INDEX IF NOT EXISTS idx_ai_chat_images_thread ON ai_chat_images(thread_id);'
+    'CREATE INDEX IF NOT EXISTS idx_ai_chat_images_thread ON ai_chat_images(thread_id);' +
+    'CREATE TABLE IF NOT EXISTS ai_chat_jobs(' +
+      'id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,' +
+      'request_hash TEXT,input_hash TEXT,thread_id TEXT,error TEXT,deadline INTEGER NOT NULL,' +
+      'expires_at INTEGER NOT NULL,UNIQUE(owner,request_hash));'
   );
   const active = new Set();
   const usage = new Map();
@@ -139,36 +177,62 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     if (n >= MAX_GENERATED_IMAGES) fail(409, '最多保留 50 张生成图片，请先删除含有旧图片的对话');
   }
 
+  function generatedImage(owner, id, threadId) {
+    const row = db.prepare('SELECT i.jpeg,i.thread_id FROM ai_chat_images i JOIN ai_chat_threads t ON t.id=i.thread_id ' +
+      'WHERE i.id=? AND t.owner=?').get(id, owner);
+    if (!row || (threadId && row.thread_id !== threadId)) fail(404, '图片不存在或已删除');
+    if (threadId && row.jpeg.length > 1.25 * MIB) {
+      fail(413, '这张生成图片超过 1.25 MiB，请另选照片或压缩后重新上传', 'reference_too_large');
+    }
+    return { data: Buffer.from(row.jpeg).toString('base64'), mime: 'image/jpeg' };
+  }
+
   function limit(owner) {
     const cutoff = Date.now() - 60_000;
     for (const [id, times] of usage) {
       if (times.at(-1) <= cutoff) usage.delete(id);
     }
     const times = (usage.get(owner) || []).filter(t => t > cutoff);
-    if (times.length >= 12) fail(429, '每分钟最多请求 12 次，请稍后再试');
+    if (times.length >= 12) fail(429, '每分钟最多请求 12 次，请稍后再试', 'rate_limited');
     times.push(Date.now());
     usage.set(owner, times);
   }
 
   async function bridge(user, action, payload, key) {
     if (!integrationToken) fail(503, '网站中转尚未配置');
+    const signal = AbortSignal.timeout(action === 'status' ? 3500 : action === 'draw' ? DRAW_TIMEOUT : 55_000);
     let response, data;
     try {
       response = await fetchImpl(BRIDGE + action, {
         method: 'POST', redirect: 'error',
         headers: { Authorization: 'Bearer ' + integrationToken, 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(action === 'status' ? 3500 : action === 'draw' ? 58_000 : 55_000),
+        signal,
         body: JSON.stringify({ user_id: user.id, nickname: user.nickname, key, ...payload }),
       });
-      data = await response.json();
-    } catch {
-      fail(502, '暂时无法连接中转服务，未自动重试，请先核对用量');
+      data = response.ok ? await response.json() : await response.json().catch(() => null);
+    } catch (error) {
+      bridgeFailure(signal.aborted || error?.name === 'TimeoutError' ? 'provider_slow' : 'network_error');
     }
     const sensitive = value => value.includes(integrationToken) || (key && value.includes(key));
     if (!response.ok) {
       // The internal bridge returns short, curated errors. Never relay provider payloads.
-      const detail = data?.detail;
-      const safe = typeof detail === 'string' && detail.length <= 160 && !sensitive(detail) && !/sk-|Bearer |[\r\n]/i.test(detail);
+      const detail = typeof data?.detail === 'string' ? data.detail.replace(/请(?:先)?核对用量[。.]?/g, '') : '';
+      const safe = typeof detail === 'string' && detail.length <= 160 && /[\u4e00-\u9fff]/.test(detail) &&
+        !sensitive(detail) && !/sk-|Bearer |[\r\n]/i.test(detail);
+      const code = response.headers.get('X-Notes-AI-Error');
+      if (code === 'invalid_request' && response.status === 413) fail(413, safe ? detail : '上传内容过大', code);
+      if (BRIDGE_ERRORS.has(code)) bridgeFailure(code, safe && detail);
+      // During a rolling update the previous bridge has no error header. Only
+      // recognize its own explicit messages, never infer quota from a 429 or 502.
+      if (!code && safe) {
+        if (/^中转电脑离线[，。]/.test(detail)) bridgeFailure('relay_offline', detail);
+        if (detail.startsWith('中转电脑正在处理其他请求')) bridgeFailure('relay_busy', detail);
+        if (detail.startsWith('此账号的网站中转权限已暂停')) bridgeFailure('relay_blocked', detail);
+        if (response.status === 502) bridgeFailure('provider_error', detail);
+      }
+      if (response.status === 402) bridgeFailure('quota_exhausted');
+      if (response.status === 504) bridgeFailure('provider_slow');
+      if (response.status === 429) bridgeFailure('rate_limited', safe && detail);
       const status = [400, 403, 413, 422, 429, 503, 504].includes(response.status) ? response.status : 502;
       fail(status, safe ? detail : '模型请求失败，请检查密钥、模型和网站中转状态');
     }
@@ -185,7 +249,7 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
         // A malformed provider result may already have been billed. Never retry it.
       }
       if (!jpeg || jpeg.includes(key) || jpeg.includes(integrationToken)) {
-        fail(502, '未收到有效的生成图片，未自动重试，请先核对用量');
+        fail(502, '未收到有效的生成图片，未自动重试', 'provider_error');
       }
       return jpeg;
     }
@@ -200,19 +264,117 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     const { secret, model } = settings(user.id);
     return {
       configured: Boolean(secret), model, online: state?.online === true, blocked: state?.blocked === true,
+      ...(typeof state?.online !== 'boolean' ? { statusKnown: false } : {}),
       mediaLimit: Number.isSafeInteger(state?.media_limit) ? state.media_limit : 0,
     };
   }
 
-  async function complete(user, body, config) {
-    fields(body, ['threadId', 'text', 'model', 'image', 'draw']);
+  // A receipt survives a lost POST response or a server restart. Never resubmit an
+  // unfinished job after a restart: the provider may already have charged for it.
+  function pruneJobs() {
+    db.prepare('DELETE FROM ai_chat_jobs WHERE expires_at<=?').run(Date.now());
+  }
+
+  function ensureIdle(owner) {
+    if (active.has(owner) || db.prepare('SELECT 1 FROM ai_chat_jobs WHERE owner=? AND thread_id IS NULL ' +
+        'AND error IS NULL AND deadline>?').get(owner, Date.now())) {
+      fail(409, '当前账号有请求正在处理，请稍候');
+    }
+  }
+
+  function runRequest(owner, run) {
+    limit(owner);
+    active.add(owner);
+    return run().finally(() => active.delete(owner));
+  }
+
+  function startDrawing(user, body, config) {
+    const { id: owner } = user;
+    const { requestId, image } = body;
+    // Store only digests. The model picker does not affect the fixed drawing model.
+    const digest = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+    const requestHash = requestId ? digest([owner, requestId]) : null;
+    const inputHash = requestId ? digest([owner, requestId, body.threadId, body.text,
+      body.referenceId, image?.mime, image?.data]) : null;
+    const { jobId, run } = transaction(() => {
+      pruneJobs();
+      if (requestHash) {
+        const receipt = db.prepare('SELECT id,input_hash FROM ai_chat_jobs WHERE owner=? AND request_hash=?')
+          .get(owner, requestHash);
+        if (receipt) {
+          if (receipt.input_hash !== inputHash) fail(409, '请求编号已用于另一条生图指令', 'request_conflict');
+          return { jobId: receipt.id };
+        }
+      }
+      ensureIdle(owner);
+      const counts = db.prepare('SELECT count(*) AS total,count(*) FILTER (WHERE thread_id IS NULL AND ' +
+        'error IS NULL AND deadline>?) AS pending FROM ai_chat_jobs').get(Date.now());
+      if (counts.pending >= MAX_PENDING_JOBS || counts.total >= MAX_JOBS) {
+        fail(503, '生图任务较多，请稍后再试。本次未调用模型', 'relay_busy');
+      }
+      const jobId = randomUUID();
+      const run = prepareSend(user, body, config, jobId);
+      limit(owner);
+      const deadline = Date.now() + DRAW_TIMEOUT;
+      db.prepare('INSERT INTO ai_chat_jobs(id,owner,request_hash,input_hash,deadline,expires_at) VALUES(?,?,?,?,?,?)')
+        .run(jobId, owner, requestHash, inputHash, deadline, deadline + JOB_TTL);
+      return { jobId, run };
+    });
+    if (!run) return { jobId };
+    // Start the paid operation only after committing its receipt.
+    active.add(owner);
+    run().catch(error => {
+      const failure = error instanceof AiChatError
+        ? { status: error.status, message: error.message, code: error.code }
+        : { status: 500, message: '生图结果未能保存，未自动重试', code: 'save_failed' };
+      try {
+        db.prepare('UPDATE ai_chat_jobs SET error=?,expires_at=? WHERE id=? AND owner=?')
+          .run(JSON.stringify(failure), Date.now() + JOB_TTL, jobId, owner);
+      } catch {
+        // A database outage leaves a pending receipt until its deadline.
+        console.error('Could not record the AI drawing failure');
+      }
+    }).finally(() => active.delete(owner));
+    return { jobId };
+  }
+
+  function pollJob(owner, id) {
+    const now = Date.now();
+    const job = db.prepare('SELECT thread_id,error,deadline FROM ai_chat_jobs WHERE owner=? AND id=? AND expires_at>?')
+      .get(owner, id, now);
+    if (!job) {
+      fail(404, '任务不存在或已过期，请先查看对话历史，避免重复发送', 'job_not_found');
+    }
+    if (job.error) {
+      const { status, message, code } = JSON.parse(job.error);
+      fail(status, message, code);
+    }
+    if (job.thread_id) return { state: 'done', thread: load(owner, job.thread_id) };
+    if (now >= job.deadline) bridgeFailure('provider_slow');
+    return { state: 'pending' };
+  }
+
+  function send(user, body, config) {
+    fields(body, ['threadId', 'text', 'model', 'image', 'draw', 'async', 'referenceId', 'requestId']);
     if (body.draw !== undefined && typeof body.draw !== 'boolean') fail(400, '生图参数无效');
+    if ((body.async !== undefined && typeof body.async !== 'boolean') || (body.async && !body.draw)) {
+      fail(400, '只有生图请求可以在后台处理');
+    }
+    if (body.requestId !== undefined && (!body.async || typeof body.requestId !== 'string' ||
+        !/^[A-Za-z0-9_-]{16,80}$/.test(body.requestId))) fail(400, '生图请求编号无效');
+    if (body.async) return startDrawing(user, body, config);
+    ensureIdle(user.id);
+    return runRequest(user.id, prepareSend(user, body, config));
+  }
+
+  function prepareSend(user, body, config, jobId) {
     const model = modelId(body.model ?? config.model);
     if (typeof body.text !== 'string' || body.text.length > 4000) fail(400, '问题最多 4000 字');
     const text = body.text.trim();
     if (body.draw && !text) fail(400, '请描述想生成的图片');
-    if (body.image != null) validateImage(body.image);
-    if (!text && !body.image) fail(400, '请输入问题或添加图片');
+    let image = body.image ?? undefined;
+    if (image !== undefined) validateImage(image);
+    if (!text && !image) fail(400, '请输入问题或添加图片');
     const owner = user.id;
     const thread = body.threadId == null || body.threadId === '' ? null : load(owner, body.threadId);
     if (!thread && db.prepare('SELECT count(*) AS n FROM ai_chat_threads WHERE owner=?').get(owner).n >= MAX_THREADS) {
@@ -220,14 +382,28 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     }
     const history = thread?.messages || [];
     if (history.length >= MAX_MESSAGES) fail(409, '本次对话已满 50 轮，请新建对话');
+    if (body.referenceId !== undefined) {
+      if (!body.draw || !thread || image || typeof body.referenceId !== 'string' || !body.referenceId) {
+        fail(400, '请只选择本次对话中的一张生成图片作为参考');
+      }
+      if (!history.some(m => m.role === 'assistant' && m.generatedImage === body.referenceId)) {
+        fail(404, '当前对话中没有这张参考图');
+      }
+      image = generatedImage(owner, body.referenceId, thread.id);
+    }
     const key = decrypt(integrationToken, owner, config.secret);
     if (text.includes(key)) fail(400, '请从问题中移除个人 API Key 后再发送');
     if (body.draw) checkImageQuota(owner);
-    limit(owner);
-    const image = body.image ?? undefined;
+    const { draw, referenceId } = body;
+    return () => complete(user, config, { thread, text, image, model, key, draw, referenceId, jobId });
+  }
+
+  async function complete(user, config, { thread, text, image, model, key, draw, referenceId, jobId }) {
+    const owner = user.id;
+    const history = thread?.messages || [];
     const reply = { role: 'assistant' };
     let jpeg;
-    if (body.draw) {
+    if (draw) {
       jpeg = await bridge(user, 'draw', { prompt: text, image }, key);
       reply.text = '图片已生成。';
       reply.generatedImage = randomUUID();
@@ -235,7 +411,10 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       const answer = await bridge(user, 'chat', { model, messages: context(history, text), image }, key);
       reply.text = answer.text;
     }
-    history.push({ role: 'user', text, ...(image ? { image: true } : {}) }, reply);
+    const question = { role: 'user', text };
+    if (referenceId) question.referenceId = referenceId;
+    else if (image) question.image = true;
+    history.push(question, reply);
     const id = thread?.id || randomUUID();
     const title = thread?.title || Array.from(text.replace(/\s+/g, ' ') || '图片问答').slice(0, 32).join('');
     const updatedAt = Date.now();
@@ -255,6 +434,10 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       if (jpeg) {
         checkImageQuota(owner);
         db.prepare('INSERT INTO ai_chat_images(id,thread_id,jpeg) VALUES(?,?,?)').run(reply.generatedImage, id, jpeg);
+        if (jobId) {
+          db.prepare('UPDATE ai_chat_jobs SET thread_id=?,expires_at=? WHERE id=? AND owner=?')
+            .run(id, updatedAt + JOB_TTL, jobId, owner);
+        }
       } else {
         db.prepare('UPDATE ai_chat_settings SET model=? WHERE owner=? AND model=?').run(model, owner, config.model);
       }
@@ -278,13 +461,10 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     if (path === '/threads' && method === 'GET') {
       return { threads: db.prepare('SELECT id,title,updated_at AS updatedAt FROM ai_chat_threads WHERE owner=? ORDER BY updated_at DESC,id DESC').all(owner) };
     }
+    const job = path.match(/^\/jobs\/([^/]+)$/);
+    if (job && method === 'GET') return pollJob(owner, job[1]);
     const image = path.match(/^\/images\/([^/]+)$/);
-    if (image && method === 'GET') {
-      const row = db.prepare('SELECT i.jpeg FROM ai_chat_images i JOIN ai_chat_threads t ON t.id=i.thread_id ' +
-        'WHERE i.id=? AND t.owner=?').get(image[1], owner);
-      if (!row) fail(404, '图片不存在或已删除');
-      return { data: Buffer.from(row.jpeg).toString('base64'), mime: 'image/jpeg' };
-    }
+    if (image && method === 'GET') return generatedImage(owner, image[1]);
     const thread = path.match(/^\/threads\/([^/]+)$/);
     if (thread && method === 'GET') return load(owner, thread[1]);
     if (thread && method === 'DELETE') {
@@ -297,22 +477,16 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       return bridge(user, 'models', {}, key);
     }
     if (method === 'POST' && (path === '/send' || path === '/transcribe')) {
-      if (active.has(owner)) fail(409, '当前账号有请求正在处理，请稍候');
-      active.add(owner);
-      try {
-        const config = settings(owner);
-        if (path === '/send') return await complete(user, body, config);
-        fields(body, ['data', 'extension']);
-        validateAudio(body);
-        const key = decrypt(integrationToken, owner, config.secret);
-        limit(owner);
-        return await bridge(user, 'transcribe', body, key);
-      } finally {
-        active.delete(owner);
-      }
+      const config = settings(owner);
+      if (path === '/send') return send(user, body, config);
+      ensureIdle(owner);
+      fields(body, ['data', 'extension']);
+      validateAudio(body);
+      const key = decrypt(integrationToken, owner, config.secret);
+      return runRequest(owner, () => bridge(user, 'transcribe', body, key));
     }
     fail(404, 'AI 对话接口不存在');
   }
 
-  return { route };
+  return { route, pruneJobs };
 }

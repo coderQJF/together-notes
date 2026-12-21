@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import ChatIcon from '@/components/ChatIcon.vue'
 import { request } from '@/services/api'
+import { chatNotice } from './requests'
 import type { Settings, Summary, Thread } from './types'
 
 const props = defineProps<{ panel: 'models'|'history'; config: Settings; activeId?: string }>()
@@ -14,6 +15,11 @@ const pending = ref(false)
 const reading = ref(false)
 const error = ref('')
 const session = uni.getStorageSync('session')
+
+function showError(reason: unknown) {
+  const {title, message} = chatNotice(reason)
+  error.value = title ? title + '。' + message : message
+}
 
 function close() {
   if (pending.value) return
@@ -31,7 +37,7 @@ async function read() {
       choices.value = (await request<{models: string[]}>('/ai-chat/models', 'GET', undefined, {timeout: 35000})).models
       if (!choices.value.length) error.value = '没有找到可选模型，请填写完整名称'
     }
-  } catch (e) { error.value = (e as Error).message }
+  } catch (e) { showError(e) }
   finally { reading.value = false }
 }
 onMounted(() => {
@@ -43,7 +49,7 @@ async function run(action: () => Promise<void>) {
   pending.value = true
   error.value = ''
   try { await action() }
-  catch (e) { error.value = (e as Error).message }
+  catch (e) { showError(e) }
   finally { pending.value = false }
 }
 function save(remove = false) {
@@ -90,7 +96,7 @@ function date(value: number) {
         <view v-if="panel === 'models'" class="inner">
           <view class="row field"><text>OpenAI API Key</text><button v-if="config.configured" class="danger" :disabled="pending" @click="removeKey">移除密钥</button></view>
           <input v-model="key" password aria-label="API Key" :maxlength="1024" :placeholder="config.configured ? '已保存，留空保持不变' : '输入自己的 sk-… 密钥'" />
-          <text class="note">密钥加密保存在你的小记账号下，跨设备同步。问答、语音转写和图片生成均由你的 OpenAI 账号付费。</text>
+          <text class="note">密钥加密保存在你的小记账号下，跨设备同步。</text>
           <view class="row field"><text>模型名称</text>
             <button v-if="config.configured" :disabled="reading || pending" @click="read">{{ reading ? '获取中…' : '刷新列表' }}</button>
           </view>
@@ -111,7 +117,7 @@ function date(value: number) {
           <view v-if="!threads.length && !error" class="empty">{{ reading ? '读取中…' : '还没有对话' }}</view>
         </view>
       </scroll-view>
-      <view v-if="error" class="error">{{ error }}</view>
+      <view v-if="error" class="error" role="alert">{{ error }}</view>
       <view v-if="panel === 'models'" class="bottom">
         <text class="note">请求经站长电脑中转至 OpenAI，请勿发送敏感信息。小记不保存上传原图和录音，生成的图片会随对话保存。</text>
         <button class="primary" aria-label="保存设置" :disabled="pending || !model.trim() || (!config.configured && !key.trim())" @click="save()">{{ pending ? '保存中…' : '保存设置' }}</button>

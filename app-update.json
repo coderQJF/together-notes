@@ -1,5 +1,5 @@
 {
   "nativeMinVersion": "0.11.0",
-  "releaseNotes": "AI 对话新增生成图片和参考照片创作，发送前确认费用。可以放大、保存图片，或切回普通问答。",
+  "releaseNotes": "在 AI 对话里直接说想画什么，或发张照片接着改图，默认使用高画质。额度不足和电脑中转断开时会分别提示。",
   "mandatory": false
 }

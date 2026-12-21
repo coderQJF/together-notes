@@ -1,0 +1,263 @@
+"""Run after npm run build:h5 and pip install playwright && playwright install chromium.
+
+python scripts/qa-ai-chat.py [320 390 430]
+Set CHAT_BROWSER to an existing Chromium executable to skip the browser install.
+Every request is served from the H5 build or a synthetic fixture, including images.
+"""
+import base64
+import os
+import re
+import sys
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = ROOT / "dist/build/h5"
+OUT = ROOT / "artifacts/qa-ai-chat"
+ORIGIN = "http://127.0.0.1:8087"
+SIZES = {320: 640, 390: 844, 430: 932, 1366: 820}
+SESSION = "test-chat-session"
+
+
+class Chat:
+    def __init__(self):
+        self.thread = dict(id="test-id", title="测试对话", updatedAt=1000, messages=[])
+        self.posts = []
+        self.jobs = {}
+        self.failures = []
+        self.photo = None
+        self.offline_polls = 0
+
+    def respond(self, route):
+        req = route.request
+        path = unquote(urlsplit(req.url).path)
+        try:
+            if req.method == "OPTIONS":
+                return route.fulfill(status=204, headers={"Access-Control-Allow-Origin": ORIGIN,
+                    "Access-Control-Allow-Headers": "authorization,content-type",
+                    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS"})
+            if path.startswith("/api/"):
+                assert req.headers.get("authorization") == "Bearer " + SESSION
+                status, data = self.api(path[5:], req.post_data_json if req.post_data else {})
+                return route.fulfill(status=status, json=data, headers={"Access-Control-Allow-Origin": ORIGIN})
+            assert req.method == "GET" and req.url.startswith(ORIGIN + "/")
+            file = (SITE / (path.lstrip("/") or "index.html")).resolve()
+            assert SITE in file.parents and file.is_file(), path
+            return route.fulfill(path=file)
+        except Exception as exc:
+            self.failures.append((path, repr(exc)))
+            route.abort()
+
+    def api(self, path, body):
+        if path == "ai-chat/settings":
+            return 200, dict(configured=True, online=True, blocked=False, model="gpt-5.4", mediaLimit=2097152)
+        if path == "ai-chat/models":
+            return 200, {"models": ["gpt-5.4", "gpt-5.4-mini"]}
+        if path == "ai-chat/threads":
+            return 200, {"threads": [self.thread]}
+        if path == "ai-chat/threads/test-id":
+            return 200, self.thread
+        if path.startswith("ai-chat/images/"):
+            assert path.split("/")[-1] in self.jobs
+            return 200, self.photo
+        if path.startswith("ai-chat/jobs/"):
+            job = self.jobs[path.split("/")[-1]]
+            job["polls"] += 1
+            if self.offline_polls:
+                self.offline_polls -= 1
+                return 502, {}
+            if job["error"]:
+                return 402, {"code": "quota_exhausted"}
+            if job["polls"] == 1:
+                return 200, {"state": "pending"}
+            return 200, {"state": "done", "thread": self.thread}
+        if path != "ai-chat/send":
+            return 200, {"me": {"id": "test", "nickname": "测试账号"}, "items": [],
+                         "notifications": [], "health": {"offlineItemsSupported": True}}[path]
+        self.posts.append(body)
+        text = body["text"]
+        if text == "断开测试":
+            return 503, {"code": "relay_offline"}
+        if text == "代理测试":
+            return 503, {"code": "relay_proxy_unavailable"}
+        if text == "频率测试":
+            return 429, {"code": "rate_limited"}
+        if body.get("image"):
+            self.photo = body["image"]
+            assert self.photo["mime"] == "image/jpeg"
+            assert base64.b64decode(self.photo["data"], validate=True).startswith(b"\xff\xd8\xff")
+        if text == "把照片转成漫画":
+            return 504, {}
+        question = dict(role="user", text=text, image=bool(body.get("image")), referenceId=body.get("referenceId"))
+        if not body.get("draw"):
+            assert not any(key in body for key in ("requestId", "async", "referenceId"))
+            self.thread["messages"].extend([question, dict(role="assistant", text="这是湖边的落日。")])
+            return 200, self.thread
+        uid = body["requestId"]
+        assert re.fullmatch(r"[A-Za-z0-9_-]{16,80}", uid) and body["async"]
+        if uid not in self.jobs:
+            self.jobs[uid] = {"polls": 0, "error": text == "画一只猫"}
+            if not self.jobs[uid]["error"]:
+                self.thread["messages"].extend([question, dict(role="assistant", text="已生成", generatedImage=uid)])
+            if text == "画一只兔子":  # Server accepted the request but the response was lost.
+                return 502, {}
+        return 200, {"jobId": uid}
+
+
+def check(browser, width):
+    chat = Chat()
+    context = browser.new_context(viewport={"width": width, "height": SIZES[width]}, accept_downloads=True,
+                                  is_mobile=width < 768, has_touch=width < 768, service_workers="block")
+    context.route("**/*", chat.respond)
+    context.route_web_socket("**/*", lambda ws: ws.close())
+    context.add_init_script(f"localStorage.setItem('session', '{SESSION}')")
+    page = context.new_page()
+    page.on("pageerror", lambda error: chat.failures.append(str(error)))
+    page.set_default_timeout(9000)
+    message = page.locator("textarea:visible").first
+    images = page.locator(".generated-image")
+    notice = page.locator(".notice-title")
+
+    def control(label):
+        return page.locator(f'[aria-label="{label}"]:visible').first
+
+    def capture(name):
+        page.screenshot(path=OUT / f"{width}-{name}.png", animations="disabled")
+        assert not chat.failures, chat.failures
+        assert page.evaluate("""() => document.documentElement.scrollWidth <= innerWidth + 1 &&
+            [...document.querySelectorAll('uni-button[aria-label]')].every(el => {
+                const b = el.getBoundingClientRect()
+                return !b.width || (b.left >= -1 && b.right <= innerWidth + 1)
+            })"""), name
+
+    def send(text):
+        message.fill(text)
+        control("发送消息").click()
+        assert "单独计费" not in page.locator("body").inner_text()
+        expect(page.locator(".uni-modal__bd,.draw-mode,.draw-photo")).to_have_count(0)
+
+    def rendered(count):
+        # Off-screen images release their URLs; only the newly visible result must be loaded.
+        expect(images).to_have_count(count, timeout=10000)
+        expect(images.last.locator(".actions")).to_be_visible()
+        expect(images.last.locator(".picture")).to_be_in_viewport()
+        expect(message).to_have_value("")
+
+    try:
+        page.goto(ORIGIN + "/#/pages/ai-chat/ai-chat")
+        expect(control("我的模型")).to_contain_text("gpt-5.4")
+        capture("welcome")
+        control("模型设置").click()
+        expect(page.locator(".choices")).to_be_visible()
+        capture("settings")
+        control("关闭").click()
+        data = page.evaluate("""() => {
+            const canvas = document.createElement('canvas')
+            const c = canvas.getContext('2d')
+            c.fillStyle = '#ffe3ad'; c.fillRect(0,0,300,100)
+            c.fillStyle = '#e97454'; c.beginPath(); c.arc(200,75,32,0,7); c.fill()
+            c.fillStyle = '#688a9a'; c.fillRect(0,100,300,50)
+            return canvas.toDataURL('image/png').split(',')[1]
+        }""")
+
+        def choose_photo():
+            control("添加图片").click()
+            with page.expect_file_chooser() as chooser:
+                page.locator(".options").get_by_text("相册").first.click()
+            chooser.value.set_files(dict(name="lake.png", mimeType="image/png", buffer=base64.b64decode(data)))
+            expect(control("移除图片")).to_be_visible()
+
+        choose_photo()
+        send("这张照片里有什么？")
+        expect(page.get_by_text("这是湖边的落日。").first).to_be_visible()
+        assert len(chat.posts) == 1 and chat.photo and not chat.posts[-1].get("draw")
+        send("再来一张卡通图")
+        expect(page.locator(".waiting")).to_contain_text("正在生成图片")
+        capture("pending")
+        rendered(1)
+        assert len(chat.posts) == 2 and chat.posts[-1]["image"] == chat.posts[-2]["image"]
+        with page.expect_download() as download:
+            images.last.locator(".actions uni-button").click()
+        assert download.value.path().read_bytes() == base64.b64decode(chat.photo["data"])
+        send("换成水彩风格")
+        rendered(2)
+        assert chat.posts[-1]["referenceId"] == chat.posts[-2]["requestId"] and not chat.posts[-1].get("image")
+        capture("follow-up")
+        send("帮我生成一段绘画提示词")
+        expect(message).to_have_value("")
+        assert not chat.posts[-1].get("draw") and not chat.posts[-1].get("image")
+        send("画一幅风景")
+        rendered(3)
+        assert not chat.posts[-1].get("referenceId") and not chat.posts[-1].get("image")
+        for text, title, name in [("画一只猫", "OpenAI API 额度已用完", "quota"),
+                                  ("断开测试", "电脑中转已断开", "offline"),
+                                  ("代理测试", "电脑代理连接失败", "proxy"),
+                                  ("频率测试", "请求过于频繁", "rate")]:
+            before = len(chat.posts)
+            send(text)
+            expect(notice).to_have_text(title)
+            expect(message).to_have_value(text)
+            assert len(chat.posts) == before + 1
+            if name in ("offline", "proxy"):
+                expect(page.locator(".model .dot.online")).to_have_count(int(name == "proxy"))
+            capture(name)
+            control("关闭提示").click()
+        send("画一只兔子")
+        expect(notice).to_be_visible()
+        assert chat.posts[-1]["text"] == "画一只兔子"
+        send("画一只兔子")
+        rendered(4)
+        assert chat.posts[-1]["requestId"] == chat.posts[-2]["requestId"]
+        if width == 390:
+            chat.offline_polls = 3
+            send("画一只小狗")
+            expect(notice).to_be_visible(timeout=11000)
+            before = len(chat.posts)
+            send("画一只小狗")
+            rendered(5)
+            assert len(chat.posts) == before, "retry must resume GET without a second POST"
+            capture("recovered")
+        images.first.scroll_into_view_if_needed()
+        expect(images.first.locator(".picture")).to_be_in_viewport()
+        capture("older")
+        if width == 390:
+            control("新对话").click()
+            control("对话历史").click()
+            page.locator(".sheet .title").filter(has_text="测试对话").click()
+            expect(images).to_have_count(5)
+            before = len(chat.posts)
+            send("用上传的照片生成一张头像")
+            expect(page.locator(".notice")).to_contain_text("重新选择")
+            assert len(chat.posts) == before, "a reopened thread cannot silently reuse a private upload"
+            for _ in range(2):
+                choose_photo()
+                send("把照片转成漫画")
+                expect(notice).to_be_visible()
+                expect(control("移除图片")).to_be_visible()
+                control("移除图片").click()
+            assert chat.posts[-1]["requestId"] != chat.posts[-2]["requestId"]
+            capture("replacement")
+        print(f"{width}px OK, {len(chat.posts)} sends, {len(chat.jobs)} image jobs", flush=True)
+    except Exception:
+        page.screenshot(path=OUT / f"{width}-failed.png")
+        print(width, "fixture errors", chat.failures, flush=True)
+        raise
+    finally:
+        context.close()
+
+
+if __name__ == "__main__":
+    if not (SITE / "index.html").is_file():
+        sys.exit("Run npm run build:h5 first.")
+    downloads = OUT / "downloads"
+    downloads.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("CHAT_BROWSER"), downloads_path=downloads, headless=True)
+        try:
+            for width in (list(map(int, sys.argv[1:])) or [320, 390, 430]):
+                check(browser, width)
+        finally:
+            browser.close()

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './index.mjs';
+import { createAiChat } from './ai-chat.mjs';
 
 const SECRET = 'integration-test-only';
 const KEY = 'sk-example-alice';
@@ -9,16 +10,17 @@ const SETTINGS = CHAT + '/settings';
 const SEND = CHAT + '/send';
 const THREADS = CHAT + '/threads';
 const IMAGES = CHAT + '/images/';
+const JOBS = CHAT + '/jobs/';
 const VOICE = CHAT + '/transcribe';
 const IMAGE = { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' };
 const JPEG = { mime: 'image/jpeg', data: '/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k=' };
 
-async function fixture(t, { reply, token = SECRET } = {}) {
+async function fixture(t, { reply, token = SECRET, status } = {}) {
   const calls = [];
   async function fetchImpl(url, options) {
     const action = url.split('/').at(-1);
     calls.push({ url, action, options, data: JSON.parse(options.body) });
-    if (action === 'status') return Response.json({ online: true, media_limit: 2097152, blocked: false });
+    if (action === 'status') return status ? status() : Response.json({ online: true, media_limit: 2097152, blocked: false });
     if (reply) return reply(calls.at(-1));
     if (action === 'draw') return Response.json(JPEG);
     if (action === 'models') return Response.json({ models: ['gpt-5.4-mini', 'other', 'gpt-audio', 'gpt-6.0', 'gpt-6.0', 'gpt-X/unsafe'] });
@@ -45,7 +47,15 @@ async function fixture(t, { reply, token = SECRET } = {}) {
   const login = async name => (await call(null, '/auth/test', 'POST', { name })).body;
   const alice = await login('我'), bob = await login('小金子');
   const save = (session = alice, key = KEY) => call(session, SETTINGS, 'PUT', { key });
-  return { db: app.db, call, alice, bob, save, login, calls };
+  return { db: app.db, tick: app.tick, call, alice, bob, save, login, calls };
+}
+
+async function poll(call, session, jobId) {
+  for (let i = 0; i < 20; i++) {
+    const result = await call(session, JOBS + jobId);
+    if (result.body.state !== 'pending') return result;
+  }
+  assert.fail('Job did not finish after mocked bridge completed');
 }
 
 test('private keys are account bound, rotate IVs and work across sessions without fallback to search keys', async t => {
@@ -132,6 +142,12 @@ test('rejects endpoint, identity and prompt injection, malformed media and overs
     { text: 'hello', model: 'gpt-4o-mini-transcribe' }, { text: 'accidental key paste ' + KEY },
     { text: 'x'.repeat(4001) }, { text: '' }, null,
     { text: 'only a boolean', draw: 'true' }, { text: 'draw', draw: 1 },
+    { text: 'invalid', async: true }, { text: 'invalid', async: 'true', draw: true },
+    { text: 'invalid', requestId: 'abcdefghijklmnop' },
+    { text: 'invalid', draw: true, requestId: 'abcdefghijklmnop' },
+    ...['', {}, 'x'.repeat(81), 'x'.repeat(15), 'abc/defghijklmnop'].map(requestId =>
+      ({ text: 'invalid', draw: true, async: true, requestId })),
+    { text: 'invalid', referenceId: 'x', draw: true }, { text: 'invalid', draw: true, async: true, jobId: 'x' },
     { text: '  ', draw: true, image: IMAGE }, { draw: true, prompt: 'draw' },
     { text: 'do not disclose ' + KEY, draw: true }, { text: 'draw', draw: true, key: KEY },
     { text: 'A', image: { mime: 'image/jpeg', data: IMAGE.data } },
@@ -226,6 +242,266 @@ test('drawing checks quota before charging, isolates owners and frees slots on t
   assert.equal((await call(alice, THREADS + '/' + initial.body.id, 'DELETE')).status, 200);
   assert.equal((await call(alice, SEND, 'POST', command)).status, 200);
   assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images').get().n, 2);
+});
+
+test('async drawing acknowledges immediately, polls across sessions, runs once and expires independently of history', async t => {
+  const release = Promise.withResolvers();
+  const { call, save, alice, bob, login, calls, tick } = await fixture(t, {
+    async reply() {
+      await release.promise;
+      return Response.json(JPEG);
+    },
+  });
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeouts = [];
+  t.mock.method(AbortSignal, 'timeout', ms => { timeouts.push(ms); return realTimeout(ms); });
+  await save();
+  const phone = await login('我');
+  const body = { text: '画一棵银杏树', draw: true, async: true };
+  let id;
+  try {
+    const started = await call(alice, SEND, 'POST', body);
+    assert.equal(started.status, 200);
+    id = started.body.jobId;
+    assert.match(id, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(started.body, { jobId: id });
+    assert.ok(timeouts.includes(190_000));
+    assert.deepEqual((await call(phone, JOBS + id)).body, { state: 'pending' });
+    assert.equal((await call(null, JOBS + id)).status, 401);
+    assert.equal((await call(bob, JOBS + id)).status, 404);
+    assert.equal((await call(phone, SEND, 'POST', body)).status, 409);
+    assert.equal((await call(phone, SEND, 'POST', { text: 'hi' })).status, 409);
+    assert.deepEqual((await call(alice, THREADS)).body.threads, []);
+  } finally {
+    release.resolve();
+  }
+  const done = await poll(call, phone, id);
+  assert.equal(done.status, 200);
+  assert.equal(done.body.state, 'done');
+  const thread = done.body.thread;
+  assert.deepEqual((await call(alice, THREADS + '/' + thread.id)).body, thread);
+  assert.deepEqual((await call(alice, IMAGES + thread.messages[1].generatedImage)).body, JPEG);
+  assert.deepEqual(await call(alice, JOBS + id), done);
+  assert.equal((await call(bob, JOBS + id)).status, 404);
+  const future = Date.now() + 16 * 60_000;
+  t.mock.method(Date, 'now', () => future);
+  tick();
+  const expired = await call(alice, JOBS + id);
+  assert.equal(expired.status, 404);
+  assert.equal(expired.body.code, 'job_not_found');
+  assert.deepEqual((await call(alice, THREADS + '/' + thread.id)).body, thread);
+  assert.equal(calls.filter(c => c.action === 'draw').length, 1);
+});
+
+test('replaying an asynchronous draw after a lost receipt cannot charge twice, even on a new server instance', async t => {
+  const release = Promise.withResolvers();
+  const { call, save, alice, bob, login, calls, db, tick } = await fixture(t, {
+    async reply() { await release.promise; return Response.json(JPEG); },
+  });
+  await save();
+  await save(bob, 'sk-private-bob');
+  const phone = await login('我');
+  const body = { text: '给小狗加一顶帽子', image: IMAGE, draw: true, async: true, requestId: 'android_0123456789' };
+  const again = () => call(phone, SEND, 'POST', body);
+  const first = await call(alice, SEND, 'POST', body);
+  const { jobId } = first.body;
+  const refreshed = createAiChat({
+    db, integrationToken: SECRET, transaction: run => run(),
+    fetchImpl: () => assert.fail('replayed request must not call the bridge'),
+  });
+  try {
+    assert.equal(first.status, 200);
+    assert.deepEqual(await again(), first);
+    assert.deepEqual(await refreshed.route(alice.user, 'POST', '/send', body), first.body);
+    assert.deepEqual(await refreshed.route(alice.user, 'GET', '/jobs/' + jobId), { state: 'pending' });
+    for (const change of [{ text: '换成墨镜' }, { image: JPEG }, { threadId: 'different' }, { image: null }]) {
+      const replay = await call(phone, SEND, 'POST', { ...body, ...change });
+      assert.equal(replay.status, 409);
+      assert.equal(replay.body.code, 'request_conflict');
+    }
+    const receipt = JSON.stringify(db.prepare('SELECT * FROM ai_chat_jobs').get());
+    for (const value of [body.text, IMAGE.data, KEY, SECRET, body.requestId]) assert.ok(!receipt.includes(value));
+    assert.equal((await call(bob, JOBS + jobId)).status, 404);
+  } finally {
+    release.resolve();
+  }
+  const done = await poll(call, phone, jobId);
+  assert.equal(done.body.state, 'done');
+  assert.deepEqual(await again(), first);
+  assert.deepEqual(await refreshed.route(alice.user, 'GET', '/jobs/' + jobId), done.body);
+  assert.equal(calls.filter(c => c.action === 'draw').length, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images').get().n, 1);
+  const other = await call(bob, SEND, 'POST', body);
+  assert.notEqual(other.body.jobId, jobId);
+  assert.equal((await poll(call, bob, other.body.jobId)).body.state, 'done');
+  await call(alice, THREADS + '/' + done.body.thread.id, 'DELETE');
+  assert.deepEqual(await again(), first);
+  assert.equal((await call(phone, JOBS + jobId)).status, 404);
+  assert.equal(calls.filter(c => c.action === 'draw').length, 2);
+  const future = Date.now() + 16 * 60_000;
+  t.mock.method(Date, 'now', () => future);
+  tick();
+  assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_jobs').get().n, 0);
+});
+
+test('a disconnected desktop proxy has its own error and a replay returns the error without submitting again', async t => {
+  const { call, save, alice, calls } = await fixture(t, {
+    reply() {
+      return Response.json({ detail: '中转电脑的网络代理连接失败，请检查代理是否运行。' }, {
+        status: 503, headers: { 'X-Notes-AI-Error': 'relay_proxy_unavailable' },
+      });
+    },
+  });
+  await save();
+  const body = { text: '画一棵树', draw: true, async: true, requestId: 'weixin-20261218-001' };
+  const first = await call(alice, SEND, 'POST', body);
+  const error = await poll(call, alice, first.body.jobId);
+  assert.equal(error.status, 503);
+  assert.equal(error.body.code, 'relay_proxy_unavailable');
+  assert.match(error.body.message, /网络代理/);
+  assert.deepEqual(await call(alice, SEND, 'POST', body), first);
+  assert.deepEqual(await poll(call, alice, first.body.jobId), error);
+  assert.equal(calls.filter(c => c.action === 'draw').length, 1);
+});
+
+test('an older bridge can report an offline desktop without conflating a generic 502 with exhausted credit', async t => {
+  const cases = [
+    [503, '中转电脑离线，请稍后再试', 'relay_offline'],
+    [502, '中转电脑离线，本次未调用模型', 'relay_offline'],
+    [502, '中转电脑正在处理其他请求，请稍后再试', 'relay_busy'],
+    [403, '此账号的网站中转权限已暂停，请联系站长', 'relay_blocked'],
+    [502, '模型服务限流或额度不足，请检查用量后重试', 'provider_error'],
+  ];
+  let next;
+  const { call, save, alice } = await fixture(t, {
+    reply() { return Response.json({ detail: next[1] }, { status: next[0] }); },
+  });
+  await save();
+  for (next of cases) {
+    const result = await call(alice, SEND, 'POST', { text: '你好' });
+    assert.deepEqual(result.body, { message: next[1], code: next[2] });
+  }
+});
+
+test('a job interrupted on the server times out without replaying or permanently blocking the account', async t => {
+  const { db, call, save, alice, calls } = await fixture(t);
+  await save();
+  const deadline = Date.now() + 190_000;
+  db.prepare('INSERT INTO ai_chat_jobs(id,owner,deadline,expires_at) VALUES(?,?,?,?)')
+    .run('interrupted', alice.user.id, deadline, deadline + 900_000);
+  assert.equal((await call(alice, SEND, 'POST', { text: '你好' })).status, 409);
+  t.mock.method(Date, 'now', () => deadline + 1);
+  const error = await call(alice, JOBS + 'interrupted');
+  assert.equal(error.status, 504);
+  assert.equal(error.body.code, 'provider_slow');
+  assert.equal((await call(alice, SEND, 'POST', { text: '你好' })).status, 200);
+  assert.equal(calls.filter(c => c.action === 'draw').length, 0);
+});
+
+test('only an image generated in this private thread may serve as a reference, without retaining its bytes again', async t => {
+  const { call, save, alice, bob, db, calls } = await fixture(t);
+  await save();
+  await save(bob, 'sk-test-bob');
+  const original = { draw: true, text: '画一棵树' };
+  const { body: first } = await call(alice, SEND, 'POST', original);
+  const { body: another } = await call(alice, SEND, 'POST', original);
+  const referenceId = first.messages[1].generatedImage;
+  const request = { draw: true, async: true, text: '给树加一只鸟', threadId: first.id, referenceId };
+  const count = calls.length;
+  assert.equal((await call(bob, SEND, 'POST', request)).status, 404);
+  assert.equal((await call(alice, SEND, 'POST', { ...request, threadId: another.id })).status, 404);
+  assert.equal((await call(alice, SEND, 'POST', { ...request, image: IMAGE })).status, 400);
+  assert.equal((await call(alice, SEND, 'POST', { ...request, referenceId: [] })).status, 400);
+  assert.equal((await call(alice, SEND, 'POST', { ...request, draw: false, async: false })).status, 400);
+  assert.equal(calls.length, count);
+  const { body: started } = await call(alice, SEND, 'POST', request);
+  const { body: done } = await poll(call, alice, started.jobId);
+  assert.deepEqual(done.thread.messages[2], { role: 'user', text: request.text, referenceId });
+  assert.deepEqual(calls.at(-1).data, {
+    user_id: alice.user.id, nickname: alice.user.nickname, key: KEY, prompt: request.text, image: JPEG,
+  });
+  assert.equal(JSON.stringify(done.thread).includes(JPEG.data), false);
+  assert.equal(calls.length, count + 1);
+  db.prepare('UPDATE ai_chat_images SET jpeg=zeroblob(1310721) WHERE id=?').run(referenceId);
+  const oversize = await call(alice, SEND, 'POST', request);
+  assert.equal(oversize.status, 413);
+  assert.equal(oversize.body.code, 'reference_too_large');
+  assert.match(oversize.body.message, /另选照片/);
+  assert.equal(calls.length, count + 1);
+  await call(alice, THREADS + '/' + first.id, 'DELETE');
+  assert.equal((await call(alice, JOBS + started.jobId)).status, 404);
+});
+
+test('polls preserve curated bridge codes, never expire a notes login for an invalid key and never retry', async t => {
+  const cases = [
+    ['quota_exhausted', 402, 'OpenAI 项目支出已达上限，请检查项目预算。'],
+    ['invalid_key', 401, '请检查个人 API Key'],
+    ['permission_denied', 403, '中转 IP 未获授权'],
+    ['rate_limited', 429, '请求过于频繁'],
+    ['relay_offline', 503, '中转电脑离线'],
+    ['relay_busy', 503, '中转连接繁忙'],
+    ['relay_blocked', 403, '中转权限已暂停'],
+    ['network_error', 502, '中转网络连接中断'],
+    ['content_rejected', 400, '内容审核未通过'],
+    ['invalid_request', 400, '参考图格式无效'],
+    ['provider_slow', 504, '模型响应超时'],
+    ['provider_error', 502, '模型服务异常'],
+  ];
+  let next;
+  const { call, alice, bob, save, calls } = await fixture(t, {
+    reply() {
+      const [code, status, detail] = next;
+      return Response.json({ detail }, { status, headers: { 'X-Notes-AI-Error': code } });
+    },
+  });
+  await save();
+  for (next of cases) {
+    const [code, status, message] = next;
+    const { body: { jobId } } = await call(alice, SEND, 'POST', { draw: true, async: true, text: 'draw' });
+    const result = await poll(call, alice, jobId);
+    assert.deepEqual(result, { status: status === 401 ? 400 : status, body: { message, code } });
+    assert.deepEqual(await call(alice, JOBS + jobId), result);
+    assert.equal((await call(bob, JOBS + jobId)).status, 404);
+  }
+  assert.equal(calls.filter(c => c.action === 'draw').length, cases.length);
+  assert.deepEqual((await call(alice, THREADS)).body.threads, []);
+});
+
+test('timeouts, lost status and unsafe relay details do not become balance claims, login errors or secrets', async t => {
+  const { call, alice, save, calls } = await fixture(t, {
+    status() { throw new Error('unreachable'); },
+    reply({ data }) {
+      if (data.prompt === 'timeout') throw new DOMException(KEY, 'TimeoutError');
+      if (data.prompt === 'network') throw new Error(KEY);
+      if (data.prompt === 'slow') return Response.json({ detail: '模型超时，未自动重试。请先核对用量。' },
+        { status: 504, headers: { 'X-Notes-AI-Error': 'provider_slow' } });
+      return Response.json({ detail: '身份验证失败 ' + KEY + SECRET }, { status: 401, headers: { 'X-Notes-AI-Error': 'invalid_key' } });
+    },
+  });
+  assert.equal((await save()).body.statusKnown, false);
+  for (const [text, status, code] of [['timeout', 504, 'provider_slow'], ['network', 502, 'network_error'], ['slow', 504, 'provider_slow'], ['key', 400, 'invalid_key']]) {
+    const result = await call(alice, SEND, 'POST', { text, draw: true });
+    assert.equal(result.status, status);
+    assert.equal(result.body.code, code);
+    assert.doesNotMatch(result.body.message, /额度|余额|核对用量|sk-|integration-test-only/);
+  }
+  assert.equal(calls.filter(c => c.action === 'draw').length, 4);
+});
+
+test('revoking the key during an asynchronous draw prevents saving its reply and releases the account lock', async t => {
+  const release = Promise.withResolvers();
+  const { call, alice, save, db } = await fixture(t, {
+    async reply() { await release.promise; return Response.json(JPEG); },
+  });
+  await save();
+  const request = { text: 'draw', draw: true, async: true };
+  const { body: { jobId } } = await call(alice, SEND, 'POST', request);
+  await save(alice, '');
+  release.resolve();
+  assert.equal((await poll(call, alice, jobId)).status, 409);
+  assert.equal((await call(alice, SEND, 'POST', request)).status, 400);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images').get().n, 0);
+  assert.deepEqual((await call(alice, THREADS)).body.threads, []);
 });
 
 test('bad, oversized, secret-bearing or timed-out drawing responses never retry or persist', async t => {
@@ -324,11 +600,12 @@ test('permanent account deletion removes encrypted credentials and threads witho
   });
   for (const c of [account, alice]) {
     assert.equal((await save(c)).status, 200);
-    assert.equal((await call(c, SEND, 'POST', { text: 'hi', draw: true })).status, 200);
+    const draw = await call(c, SEND, 'POST', { text: 'hi', draw: true, async: true });
+    assert.equal((await poll(call, c, draw.body.jobId)).body.state, 'done');
   }
   assert.equal((await call(account, '/me', 'DELETE', { password })).status, 200);
   assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images').get().n, 1);
-  for (const table of ['ai_chat_settings', 'ai_chat_threads']) {
+  for (const table of ['ai_chat_settings', 'ai_chat_threads', 'ai_chat_jobs']) {
     assert.deepEqual(db.prepare('SELECT owner FROM ' + table).all().map(x => x.owner), [alice.user.id]);
   }
 });
