@@ -9,6 +9,11 @@
   <uses-permission android:name="android.permission.INTERNET" />
 
   <application>
+    <activity
+      android:name="uts.sdk.modules.togetherLocalReminder.ReminderRouteActivity"
+      android:exported="false"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.NoDisplay" />
     <receiver
       android:name="uts.sdk.modules.togetherLocalReminder.ReminderAlarmReceiver"
       android:enabled="true"

@@ -1,0 +1,152 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref } from 'vue'
+import { onHide, onShow, onResize, onShareAppMessage, onShareTimeline } from '@dcloudio/uni-app'
+import SubpageHeader from '../../components/SubpageHeader.uvue'
+import UndoIcon from '../../components/UndoIcon.uvue'
+import WaterCup from '../../features/water/components/WaterCup.uvue'
+import { waterDay } from '../../services/water'
+import { currentWaterStore, syncWater } from '../../services/water-sync'
+import { WATER_CUP_ML } from '../../services/water-mood'
+import { enableAppShareMenu } from '../../services/app-share'
+import { shareWaterReminder, waterFriendShare, waterTimelineShare } from '../../services/water-share'
+import { cachedHome, request } from '../../services/api'
+import { createPageShareHandler } from '../../services/share-handler'
+
+const compact = ref(uni.getWindowInfo().windowWidth <= 360)
+onResize(() => { compact.value = uni.getWindowInfo().windowWidth <= 360 })
+const day = ref(waterDay()), cups = ref(0), active = ref(false), error = ref(''), revision = ref(0), feedback = ref<'add' | 'undo' | ''>('')
+const message = computed(() => cups.value >= 4 ? '已超过日常参考量，不用为了杯数继续喝。' : cups.value === 3 ? '少量多次，按自己的身体感受来。' : '喝完再点，慢慢来就好。')
+let timer: ReturnType<typeof setInterval> | undefined, loadEpoch=0
+function read() {
+  day.value = waterDay()
+  cups.value = currentWaterStore().entries().filter(entry => entry.day === day.value).length
+}
+function fail(e: unknown) { error.value = e instanceof Error ? e.message : '保存失败，请重试' }
+async function sync() {
+  const epoch=loadEpoch
+  try { await syncWater(); if(active.value&&epoch===loadEpoch)read() } catch { /* Local writes are durable; retry on the next entry or page open. */ }
+}
+function drink() {
+  try {
+    read();currentWaterStore().add(day.value,WATER_CUP_ML)
+    read(); error.value=''; feedback.value='add'; revision.value++
+    // #ifndef WEB
+    try { uni.vibrateShort({type:'light'}) } catch { /* The local entry is already saved. */ }
+    // #endif
+    void sync()
+  } catch(e) { fail(e) }
+}
+function undo() {
+  try {
+    read()
+    const store=currentWaterStore(),entry=store.entries().find(entry=>entry.day===day.value)
+    if(!entry)return
+    store.remove(entry.id);read();error.value='';feedback.value='undo';revision.value++;void sync()
+  } catch(e) { fail(e) }
+}
+function share() {
+  // The WeChat button opens its native share sheet via open-type.
+  // #ifndef MP-WEIXIN
+  shareWaterReminder()
+  // #endif
+}
+function stop() { active.value=false;loadEpoch++;clearInterval(timer) }
+onShow(async()=>{active.value=true;const epoch=++loadEpoch;enableAppShareMenu(true);try{if(uni.getStorageSync('session')&&!cachedHome())await request('/me');if(!active.value||epoch!==loadEpoch)return;read();error.value=''}catch(e){fail(e)}if(!active.value||epoch!==loadEpoch)return;void sync();clearInterval(timer);timer=setInterval(()=>{try{read()}catch(e){fail(e)}},15000)})
+onHide(stop);onUnmounted(stop)
+// #ifdef MP-WEIXIN
+onShareAppMessage(createPageShareHandler(waterFriendShare));onShareTimeline(createPageShareHandler(waterTimelineShare))
+// #endif
+</script>
+<template>
+  <view class="water-page">
+    <view class="shell" :class="{ 'compact-shell': compact }">
+      <SubpageHeader action-label="提醒朋友" action-appearance="badge" action-open-type="share" @action="share" />
+      <scroll-view direction="vertical" class="water-scroll">
+        <view class="water-body">
+          <view class="heading" :class="{ 'compact-heading': compact }">
+            <text class="eyebrow">A LITTLE SIP, A LITTLE JOY</text>
+            <text class="headline" :class="{ 'compact-headline': compact }">喝一杯，冒个泡。</text>
+            <text class="subtitle">喝完一杯，碰一下你的小水杯。</text>
+          </view>
+          <text v-if="error" class="error" role="alert">{{ error }}</text>
+          <WaterCup :cups="cups" :active="active" :revision="revision" :feedback="feedback" @drink="drink" />
+          <view class="stat" aria-live="polite">
+            <text class="stat-label">今天已经喝了</text>
+            <view class="count-line"><text class="count">{{ cups }}</text><text class="unit">杯</text></view>
+            <text class="message">{{ message }}</text>
+          </view>
+          <button class="undo" :class="{ 'undo-disabled': !cups }" :disabled="!cups" @click="undo">
+            <UndoIcon /><text class="undo-label">刚才点错了，撤销一杯</text>
+          </button>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+</template>
+<style scoped>
+.water-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* #ifdef APP */
+  flex: 1;
+  /* #endif */
+  /* #ifndef APP */
+  height: 100vh;
+  /* #endif */
+  background-color: #faf8f2;
+}
+.shell{
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 430px;
+  height: 100%;
+  padding:0 26px;
+  box-sizing: border-box;
+}
+.water-scroll { flex: 1; height: 0; width: 100%; }
+.water-body {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 32px;
+  /* #ifdef APP */
+  padding-bottom: calc(32px + var(--uni-safe-area-inset-bottom));
+  /* #endif */
+  /* #ifndef APP */
+  padding-bottom: calc(32px + env(safe-area-inset-bottom));
+  /* #endif */
+}
+.heading { display: flex; flex-direction: column; margin-top: 25px; margin-bottom: 18px; }
+.eyebrow { color: #94856d; font-size: 10px; letter-spacing: 2px; }
+.headline { margin: 10px 0 9px; color: #494032; font-size: 30px; font-weight: 600; letter-spacing: -1px; }
+.subtitle { color: #8b806e; font-size: 13px; line-height: 23px; }
+.stat { display: flex; flex-direction: column; align-items: center; margin-top: 10px; }
+.stat-label { font-size: 12px; color: #8b806e; }
+.count-line { display: flex; flex-direction: row; align-items: flex-end; justify-content: center; margin-top: 6px; }
+.count { color: #494032; font-size: 64px; line-height: 74px; font-weight: 500; letter-spacing: -3px; }
+.unit { margin-left: 9px; margin-bottom: 11px; color: #494032; font-size: 16px; }
+.message { margin-top: 12px; color: #897c67; font-size: 12px; line-height: 20px; min-height: 20px; text-align: center; }
+.undo {
+  display: flex;
+  flex-direction: row;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin: 16px 0 0;
+  padding: 0 12px;
+  border-width: 0;
+  background-color: transparent;
+  color: #897c67;
+}
+.undo-label { margin-left: 8px; color: #897c67; font-size: 12px; line-height: 17px; }
+.undo-disabled { opacity: .35; background-color: transparent; }
+.error { padding: 10px 12px; margin-bottom: 10px; border-radius: 12px; background-color: #fff0e9; color: #ae4b3b; font-size: 12px; line-height: 19px; }
+/* #ifndef APP */
+.undo::after { border: 0; }
+/* #endif */
+.compact-shell { padding-left: 20px; padding-right: 20px; }
+.compact-heading { margin-top: 20px; }
+.compact-headline { font-size: 28px; }
+</style>

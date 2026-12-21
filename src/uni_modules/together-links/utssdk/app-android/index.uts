@@ -1,0 +1,13 @@
+import Intent from 'android.content.Intent'
+import Uri from 'android.net.Uri'
+
+export function openWebUrl(url: string): boolean {
+  const activity = UTSAndroid.getUniActivity()
+  if (activity == null) return false
+  try {
+    const uri = Uri.parse(url)
+    if ((uri.scheme != 'https' && uri.scheme != 'http') || uri.host == null) return false
+    activity.startActivity(new Intent(Intent.ACTION_VIEW, uri))
+    return true
+  } catch (error) { return false }
+}

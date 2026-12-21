@@ -1,6 +1,6 @@
 # 两个人的小记
 
-UniApp + Vue 3 + TypeScript 的双人备忘与提醒应用。保留 01 奶油黄主题、悬浮胶囊导航，以及“随记、提醒、搜搜”三个底部入口；“我们”由左上角头像进入，App/H5 可从首页右上角进入本地书架。兼容 H5、微信小程序和 App 资源构建。
+小记使用 uni-app x、Vue 3 和 TypeScript。Android 与 Web 启用蒸汽模式，微信小程序走独立平台编译。请先阅读 [1.0 迁移记录、限制与发布方式](VAPOR-MIGRATION.md)。
 
 ## 已实现
 
@@ -32,7 +32,7 @@ Copy-Item server/.env.example server/.env
 前端 `.env`：
 
 ```dotenv
-# H5 本地开发留空，使用 Vite /api 代理；小程序/App 填正式 HTTPS 地址
+# H5 生产构建默认同源 /api，小程序和 Android 需要正式 HTTPS 地址
 VITE_API_BASE=https://notes.example.com/api
 VITE_PUBLIC_BASE_URL=https://notes.example.com
 ```
@@ -112,12 +112,14 @@ Android App 的系统通知完全在本机生成。登录或重新打开 App 时
 
 ## 本地开发
 
-要求 Node.js 24（仓库提供 `.nvmrc`；默认终端若仍是旧版 Node，请先执行 `nvm use` 并用 `node --version` 确认）：
+使用 Node.js 24。首次构建还需要安装固定版本的 HBuilderX 编译工具。
 
 ```powershell
 npm ci
+npm run install:hbuilder
+npm run build:h5
+$env:PUBLIC_DIR="dist/build/h5"
 npm run server
-npm run dev:h5
 ```
 
 H5 用于页面预览，不再提供体验登录。真实登录请执行：
@@ -150,7 +152,7 @@ npm run build:app
 
 ### Android 内测安装包
 
-代码仓库已经固定 DCloud AppID `__UNI__10E8CA8`、包名 `cn.coderf.togethernotes` 和版本 `0.11.0 (39)`，并提供账号密码登录、原生隐私弹窗、协议页、账号注销、系统分享、Android 本机定时通知及原生 mGBA 游戏运行器。当前内测版不需要开通 UniPush 或 uniCloud；验收时只需准备一台 Android 真机：
+代码仓库已经固定 DCloud AppID `__UNI__10E8CA8`、包名 `cn.coderf.togethernotes` 和版本 `1.0.0 (40)`，并提供账号密码登录、首次启动隐私确认页、协议页、账号注销、系统分享、Android 本机定时通知及原生 mGBA 游戏运行器。当前内测版不需要开通 UniPush 或 uniCloud；验收时只需准备一台 Android 真机：
 
 - 在手机系统设置中允许“小记”通知；如果系统提供“闹钟与提醒”特殊权限，也一并允许。测试时创建两分钟后的提醒，划掉 App 并锁屏等待通知。不要用系统设置中的“强行停止”作为普通关闭方式。
 
@@ -181,7 +183,7 @@ $env:VITE_PUBLIC_BASE_URL='https://notes.example.com'
 npm run build:app
 ```
 
-`npm run build:app` 只生成 `dist/build/app` 资源，不是 APK。签名信息只从 `.private` 读取或在 HBuilderX“发行 → 原生 App 云打包”界面填写，不写入仓库。项目未勾选 Push 模块，也不需要绑定 uniCloud 服务空间。
+Android 资源生成在 `dist/build/app`，打包用的标准 uni-app x 工程生成在 `dist/vapor/project`。使用同一个 AppID、包名及原证书覆盖升级。请勿卸载旧应用。
 
 HBuilderX 登录且云服务已开通后，可直接执行：
 
@@ -192,9 +194,9 @@ npm run package:android-beta
 
 第二条命令会生成忽略提交的 HBuilderX 打包配置，使用自有证书申请 Android 云打包。完成后会从 APK 运行清单移除 HBuilderX 注入的证书路径和密码字段，再用同一证书重新签名并校验。
 
-安卓 0.11.0 的原生 SDK 为 5.26，热更新使用同一版本的 uni-app 编译器。升级原生 SDK 时需核对真机版本并同步修改 `app-update.json` 的 `nativeRuntimeVersion` 和最低安装包版本。App 构建与 WGT 打包都会校验实际产物的应用标识、版本和编译器。
+1.0.0 使用 HBuilderX 和 Android Vapor SDK 5.39.2026120809，编译规则版本为 2。首次升级需安装完整 APK，旧版热更新地址只提供 0.11.3。请在调整编译工具时一并核对 app-update.json 与原生 SDK。
 
-5.26 的 `@dcloudio/uts-linux-x64-gnu` 将 libc 标成了 `gnu`。锁文件对该包使用 npm 识别的 `glibc`，保留原下载地址和完整性校验。重建锁文件后在 Ubuntu 用 `npm ci` 和 `npm run build:app` 核对 UTS 加载及产物校验结果。
+部署使用独立的 Vapor 更新地址。后续资源发布由 HBuilderX 生成官方 WGT，签发和校验步骤见 [迁移记录](VAPOR-MIGRATION.md)。
 
 原生 mGBA、原生提醒或其他 UTS 插件有变更时必须重新发布并安装 APK，不能只发布 WGT 热更新；纯页面、样式和业务脚本修改仍可走应用内资源更新。
 

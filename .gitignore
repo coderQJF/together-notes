@@ -29,3 +29,7 @@ deploy/.env
 project.private.config.json
 *.zip
 /.private/
+
+/.toolchain/
+
+/.vapor-update-test-*/

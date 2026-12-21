@@ -36,6 +36,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: node scripts/install-hbuilder.mjs
       - name: Install official upload client for this run only
         run: npm install --no-save --package-lock=false miniprogram-ci@2.1.31
       - run: node scripts/configure-wechat.mjs --require

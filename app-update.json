@@ -1,6 +1,7 @@
 {
-  "nativeMinVersion": "0.11.0",
-  "nativeRuntimeVersion": "5.26",
-  "releaseNotes": "修复启动时提示编译版本和手机端 SDK 不匹配的问题。请点“立即重启”使更新生效，无需卸载。",
+  "nativeMinVersion": "1.0.0",
+  "nativeRuntimeVersion": "5.39",
+  "compilerRuleVersion": 2,
+  "releaseNotes": "小记 1.0 首次切换至 uni-app x 蒸汽模式，请使用同签名的完整安装包覆盖升级，保留本机数据。",
   "mandatory": false
 }

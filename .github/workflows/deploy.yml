@@ -53,6 +53,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: node scripts/install-hbuilder.mjs
       - run: npm run build:h5
         env:
           CI: 1
@@ -61,7 +62,21 @@ jobs:
         env:
           CI: 1
           VITE_API_BASE: ${{ vars.API_BASE_URL }}
-      - run: npm run package:app-update
+      - name: Verify Android Vapor WGT for hot releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          base="$(node -p "require('./app-update.json').nativeMinVersion")"
+          if [ "$version" = "$base" ]; then
+            echo "Native release $version requires an APK. No WGT will be published."
+            exit 0
+          fi
+          app_id="$(node -p "require('./src/manifest.json').appid")"
+          output=dist/vapor/project/unpackage/release/app-android
+          mkdir -p "$output"
+          gh release download "v$version" --pattern "$app_id.wgt" --dir "$output"
+          npm run package:app-update
       - name: Pack release
         run: tar -czf together-notes-release.tgz server dist/build/h5 deploy/nginx-notes.conf
       - name: Configure SSH

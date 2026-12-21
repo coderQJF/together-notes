@@ -2,6 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
   package="io.dcloud.uni_modules.together_home_widget">
   <application>
+    <activity
+      android:name="uts.sdk.modules.togetherHomeWidget.WidgetRouteActivity"
+      android:exported="false"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.NoDisplay" />
     <receiver
       android:name="uts.sdk.modules.togetherHomeWidget.TogetherNoteWidgetProvider"
       android:enabled="true"

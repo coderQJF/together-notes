@@ -2,60 +2,26 @@ import { request } from '@/services/api'
 
 export type LocalImage = { url: string; release(): void }
 
-// #ifdef MP-WEIXIN
-declare const wx: { env: { USER_DATA_PATH: string } }
+// #ifndef WEB
+import { imageCacheDirectory, removeTemporaryMedia, writeBase64 } from '@/services/local-images'
 // #endif
 
 async function localImage(data: string): Promise<LocalImage> {
-  // #ifdef H5
+  // #ifdef WEB
   const url = URL.createObjectURL(new Blob([uni.base64ToArrayBuffer(data)], { type: 'image/jpeg' }))
   return { url, release: () => URL.revokeObjectURL(url) }
   // #endif
-  // #ifndef H5
+  // #ifndef WEB
   const name = `notes-ai-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
-  // #ifdef MP-WEIXIN
-  const fs = uni.getFileSystemManager()
-  const path = wx.env.USER_DATA_PATH + '/' + name
-  const remove = () => fs.unlink({ filePath: path, fail: () => {} })
-  await new Promise<void>((resolve, reject) => fs.writeFile({
-    filePath: path, data, encoding: 'base64', success: () => resolve(),
-    fail: () => { remove(); reject(new Error('图片缓存失败，请检查微信可用空间')) },
-  }))
-  return { url: path, release: remove }
-  // #endif
-  // #ifdef APP-PLUS
-  if (plus.os.name === 'Android') {
-    // Write the exact JPEG to the app's private cache, without gallery access.
-    const android = plus.android as any
-    const cache = android.invoke(android.runtimeMainActivity(), 'getCacheDir')
-    const file = android.newObject('java.io.File', cache, name)
-    const removeFile = () => { android.invoke(file, 'delete') }
-    try {
-      const bytes = android.invoke('android.util.Base64', 'decode', data, 0)
-      const output = android.newObject('java.io.FileOutputStream', file)
-      try { android.invoke(output, 'write', bytes) }
-      finally { android.invoke(output, 'close') }
-      return { url: 'file://' + android.invoke(file, 'getAbsolutePath'), release: removeFile }
-    } catch {
-      removeFile()
-      throw new Error('无法缓存图片，请检查手机可用空间')
-    }
-  }
-  const appPath = '_doc/' + name
-  if (!plus.nativeObj?.Bitmap) throw new Error('当前版本不支持图片预览，请更新应用')
-  const bitmap = new plus.nativeObj.Bitmap!(name)
-  const discard = () => plus.io.resolveLocalFileSystemURL(appPath, entry => entry.remove())
+  const path = imageCacheDirectory() + '/' + name
+  const release = () => removeTemporaryMedia(path)
   try {
-    await new Promise<void>((resolve, reject) => bitmap.loadBase64Data('data:image/jpeg;base64,' + data, resolve, reject))
-    await new Promise<void>((resolve, reject) => bitmap.save(appPath, { format: 'jpg', quality: 100 }, () => resolve(), reject))
-    return { url: appPath, release: discard }
+    await writeBase64(path, data)
+    return { url: path, release }
   } catch {
-    discard()
-    throw new Error('无法缓存图片，请检查手机可用空间')
-  } finally {
-    bitmap.clear()
+    release()
+    throw new Error('无法缓存图片，请检查可用空间')
   }
-  // #endif
   // #endif
 }
 
@@ -84,7 +50,7 @@ export async function loadGeneratedImage(imageId: string, current: () => boolean
 }
 
 export function saveGeneratedImage(url: string) {
-  // #ifdef H5
+  // #ifdef WEB
   const link = document.createElement('a')
   link.href = url
   link.download = `小记-AI-${Date.now()}.jpg`
@@ -92,7 +58,7 @@ export function saveGeneratedImage(url: string) {
   try { link.click() } finally { link.remove() }
   return Promise.resolve()
   // #endif
-  // #ifndef H5
+  // #ifndef WEB
   return new Promise<void>((resolve, reject) => uni.saveImageToPhotosAlbum({
     filePath: url,
     success: () => { uni.showToast({ title: '已保存到相册', icon: 'success' }); resolve() },

@@ -38,7 +38,7 @@ export const hasLocalNotificationPermission : ReminderBooleanAction = function (
 }
 
 export const requestLocalNotificationPermission : ReminderBooleanAction = function () : boolean {
-  const activity = UTSAndroid.getUniActivity()
+  const activity = UTSAndroid.getTopPageActivity() ?? UTSAndroid.getUniActivity()
   if (activity == null) return false
   return LocalReminderNative.requestNotificationPermission(activity)
 }
@@ -50,15 +50,26 @@ export const canScheduleExactLocalReminders : ReminderBooleanAction = function (
 }
 
 export const openExactLocalReminderSettings : ReminderBooleanAction = function () : boolean {
-  const activity = UTSAndroid.getUniActivity()
+  const activity = UTSAndroid.getTopPageActivity() ?? UTSAndroid.getUniActivity()
   if (activity == null) return false
   return LocalReminderNative.openExactAlarmSettings(activity)
 }
 
 export const consumeLocalReminderRoute : ReminderRouteAction = function () : string {
-  const activity = UTSAndroid.getUniActivity()
-  if (activity == null) return ''
+  const activity = UTSAndroid.getTopPageActivity() ?? UTSAndroid.getUniActivity()
+  if (activity == null) return LocalReminderNative.takePendingRoute()
   return LocalReminderNative.consumeRoute(activity)
+}
+
+// Keep the same native listener across JS app relaunches.
+let resumeListener : (() => void) | null = null
+
+@UTSJS.keepAlive
+export function onNativeRouteResume(callback : () => void) : void {
+  const previous = resumeListener
+  if (previous != null) UTSAndroid.offAppActivityResume(previous)
+  resumeListener = callback
+  UTSAndroid.onAppActivityResume(callback)
 }
 
 export const configureReminderSync : ConfigureReminderSync = function (apiBase : string, sessionToken : string) : boolean {

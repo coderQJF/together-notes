@@ -1,0 +1,43 @@
+<template>
+  <view class="water-cup-icon" aria-hidden="true">
+    <image class="water-cup-frames" src="/static/nav-icons/water-cup-wave.png" mode="scaleToFill" />
+  </view>
+</template>
+
+<style scoped>
+.water-cup-icon {
+  position: relative;
+  overflow: hidden;
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  pointer-events: none;
+  transform-origin: 50% 85%;
+  animation: water-cup-sway 3.8s ease-in-out infinite;
+}
+/* The existing PNG holds 24 square frames. Clip the image to one 56px frame. */
+.water-cup-frames {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1344px;
+  height: 56px;
+  /* #ifndef APP */
+  animation: water-cup-wave 3.8s steps(24, end) infinite;
+  /* #endif */
+}
+@keyframes water-cup-sway {
+  0% { transform: rotate(-4deg); }
+  50% { transform: rotate(4deg); }
+  100% { transform: rotate(-4deg); }
+}
+@keyframes water-cup-wave {
+  from { transform: translateX(0px); }
+  to { transform: translateX(-1344px); }
+}
+/* #ifndef APP */
+@media (prefers-reduced-motion: reduce) {
+  .water-cup-icon, .water-cup-frames { animation: none; }
+}
+/* #endif */
+</style>

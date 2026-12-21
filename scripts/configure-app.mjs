@@ -5,16 +5,16 @@ const manifestPath = resolve('src/manifest.json');
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 const required = process.argv.includes('--require');
 const appId = String(process.env.DCLOUD_APP_ID || manifest.appid || '').trim();
-const packageName = String(process.env.ANDROID_PACKAGE_NAME || manifest['app-plus']?.distribute?.android?.packagename || 'cn.coderf.togethernotes').trim();
+const packageName = String(process.env.ANDROID_PACKAGE_NAME || manifest.app?.distribute?.android?.packagename || 'cn.coderf.togethernotes').trim();
 
 if (!appId && required) throw new Error('缺少 DCLOUD_APP_ID，无法生成可发行的 Android App');
 if (appId && !/^__UNI__[A-Z0-9]{6,32}$/i.test(appId)) throw new Error('DCLOUD_APP_ID 格式不正确，应为 __UNI__ 开头的应用标识');
 if (!/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2,}$/i.test(packageName)) throw new Error('ANDROID_PACKAGE_NAME 格式不正确');
 
-manifest['app-plus'] ||= {};
-manifest['app-plus'].distribute ||= {};
-manifest['app-plus'].distribute.android ||= {};
-manifest['app-plus'].distribute.android.packagename = packageName;
+manifest.app ||= {};
+manifest.app.distribute ||= {};
+manifest.app.distribute.android ||= {};
+manifest.app.distribute.android.packagename = packageName;
 if (appId) manifest.appid = appId;
 
 await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');

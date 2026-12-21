@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { drawInkDot, drawInkSegment } from '../src/services/handwriting.ts'
+import { drawInkDot, drawInkSegment, inkPoint, projectInk, repaintInk } from '../src/services/handwriting.ts'
 import { keyboardDockOffset, paperScrollTarget } from '../src/services/paper-layout.ts'
 import { classicToPaperBlocks, materializeNoteBlocks } from '../src/services/note-blocks.ts'
 import type { NoteBlock } from '../src/services/api.ts'
@@ -55,24 +55,52 @@ test('keyboard docking accounts for overlay, resize and partially resized viewpo
   assert.equal(paperScrollTarget(100, -300, 500, 80, 450), 150)
 })
 
-test('each handwriting batch resets its path to the previous touch, never the canvas origin', () => {
+function inkRecorder() {
   let path: number[][] = []
-  let width = 0
   const segments: number[][][] = []
   const context = {
-    setStrokeStyle() {}, setFillStyle() {}, setLineCap() {}, setLineJoin() {},
-    setLineWidth(value: number) { width = value },
+    strokeStyle: '', fillStyle: '', lineWidth: 0, lineCap: '', lineJoin: '',
     beginPath() { path = [] },
     moveTo(x: number, y: number) { path.push([x, y]) },
     lineTo(x: number, y: number) { if (!path.length) path.push([0, 0]); path.push([x, y]) },
-    stroke() { assert.equal(width, 2.6); segments.push([...path]) },
-    draw(reserve: boolean) { assert.equal(reserve, true); path = []; width = 1 },
+    stroke() {
+      assert.equal(this.lineWidth, 2.6)
+      assert.equal(this.lineCap, 'round')
+      assert.equal(this.strokeStyle, '#29251f')
+      segments.push([...path])
+    },
     arc(x: number, y: number) { path.push([x, y]) },
-    fill() { segments.push([...path]) },
+    fill() { assert.equal(this.fillStyle, '#29251f'); segments.push([...path]) },
+    fillRect() { assert.equal(this.fillStyle, '#ffffff'); segments.length = 0 },
   }
+  return { context: context as unknown as CanvasRenderingContext2D, segments }
+}
+
+test('each handwriting segment starts at the previous touch, never the canvas origin', () => {
+  const { context, segments } = inkRecorder()
   drawInkSegment(context, { x: 40, y: 60 }, { x: 70, y: 80 })
   drawInkSegment(context, { x: 70, y: 80 }, { x: 90, y: 100 })
   drawInkSegment(context, { x: 160, y: 180 }, { x: 170, y: 190 })
   drawInkDot(context, { x: 210, y: 220 })
   assert.deepEqual(segments, [[[40, 60], [70, 80]], [[70, 80], [90, 100]], [[160, 180], [170, 190]], [[210, 220]]])
+})
+
+test('handwriting maps viewport and canvas-local touches, clamps edges and rejects invalid points', () => {
+  const rect = { left: 15, top: 100, width: 200, height: 400 }
+  assert.deepEqual(inkPoint({ clientX: 65, clientY: 300 }, rect), { x: .25, y: .5 })
+  assert.deepEqual(inkPoint({ x: 50, y: 200 }, rect), { x: .25, y: .5 })
+  assert.deepEqual(inkPoint({ clientX: 0, clientY: 800 }, rect), { x: 0, y: 1 })
+  assert.equal(inkPoint({ clientX: NaN, clientY: 0 }, rect), null)
+  assert.equal(inkPoint({ x: 0, y: 0 }, { ...rect, width: 0 }), null)
+})
+
+test('rotation replays dots and separate strokes on white paper, clearing cannot resurrect old ink', () => {
+  const { context, segments } = inkRecorder()
+  const rect = { left: 0, top: 50, width: 400, height: 200 }
+  const start = { x: .25, y: .5 }, end = { x: .5, y: .75 }
+  assert.deepEqual(projectInk(start, rect), { x: 100, y: 100 })
+  repaintInk(context, rect, [[start, end], [{ x: .75, y: .5 }]])
+  assert.deepEqual(segments, [[[100, 100]], [[100, 100], [200, 150]], [[300, 100]]])
+  repaintInk(context, rect, [])
+  assert.deepEqual(segments, [])
 })

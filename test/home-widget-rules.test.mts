@@ -81,7 +81,7 @@ test('Android quote mode is widget-only, locally curated, and always configurabl
   const catalog = await readFile('src/uni_modules/together-home-widget/utssdk/app-android/TogetherQuoteCatalog.kt', 'utf8')
   const rotation = await readFile('src/uni_modules/together-home-widget/utssdk/app-android/TogetherQuoteRotation.kt', 'utf8')
   const renderer = await readFile('src/uni_modules/together-home-widget/utssdk/app-android/TogetherQuoteWidgetRenderer.kt', 'utf8')
-  const home = await readFile('src/pages/index/index.vue', 'utf8')
+  const home = await readFile('src/pages/index/index.uvue', 'utf8')
   const pages = await readFile('src/pages.json', 'utf8')
   const provider = await readFile('src/uni_modules/together-home-widget/utssdk/app-android/res/xml/together_note_widget_info.xml', 'utf8')
   const provider31 = await readFile('src/uni_modules/together-home-widget/utssdk/app-android/res/xml-v31/together_note_widget_info.xml', 'utf8')

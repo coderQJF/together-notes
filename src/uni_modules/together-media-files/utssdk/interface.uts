@@ -1,0 +1,17 @@
+export type ImportReaderText = (
+  path: string,
+  progress: (bytes: number, decoding: boolean) => void,
+  complete: (error: string, text: string, bytes: number) => void
+) => void
+
+export type SaveGameFile = (
+  path: string,
+  expectedSize: number,
+  expectedSha: string,
+  cloud: boolean,
+  progress: (bytes: number) => void,
+  complete: (error: string, absolutePath: string, size: number, sha256: string) => void
+) => void
+
+export type GameFileMatches = (path: string, size: number) => boolean
+export type DeleteGameFile = (path: string) => void

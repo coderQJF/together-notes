@@ -1,0 +1,16 @@
+{
+  "id": "together-links",
+  "displayName": "小记外部浏览器",
+  "version": "1.0.0",
+  "description": "在 Android 浏览器中打开网页",
+  "engines": {
+    "HBuilderX": "^5.39"
+  },
+  "dcloudext": {
+    "type": "uts"
+  },
+  "uni_modules": {
+    "dependencies": [],
+    "encrypt": []
+  }
+}

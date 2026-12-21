@@ -1,8 +1,8 @@
-// #ifndef H5
-import { attachmentBase64 } from '@/services/api'
+// #ifndef WEB
+import { readMediaBase64, removeTemporaryMedia as releaseTemp } from '@/services/local-images'
 // #endif
-// #ifdef APP-PLUS
-import { copyAndroidImage } from '@/services/local-images'
+// #ifdef APP-ANDROID
+import { copyMedia, imageCacheDirectory } from '@/services/local-images'
 // #endif
 
 export type ChatImage = { data: string; mime: string; preview?: string }
@@ -50,6 +50,9 @@ export async function chooseChatImage(source: 'camera' | 'album'): Promise<ChatI
   const selected = await new Promise<UniApp.ChooseImageSuccessCallbackResult>((resolve, reject) => {
     uni.chooseImage({
       count: 1, sourceType: [source], sizeType: ['compressed'],
+      // #ifdef APP-ANDROID
+      ...{ albumMode: 'system' },
+      // #endif
       success: resolve,
       fail: error => {
         if (/cancel|取消/i.test(error.errMsg)) return reject(cancelled())
@@ -63,10 +66,10 @@ export async function chooseChatImage(source: 'camera' | 'album'): Promise<ChatI
   })
   const file = Array.isArray(selected.tempFiles) ? selected.tempFiles[0] : selected.tempFiles
   if (!file) throw cancelled()
-  // #ifdef H5
+  // #ifdef WEB
   return imageFromFile(file as File)
   // #endif
-  // #ifndef H5
+  // #ifndef WEB
   const path = Array.isArray(selected.tempFilePaths) ? selected.tempFilePaths[0] : String(selected.tempFilePaths || '')
   if (!path) throw cancelled()
   return { ...await nativeImage(path, file.size), preview: path }
@@ -74,7 +77,7 @@ export async function chooseChatImage(source: 'camera' | 'album'): Promise<ChatI
 }
 
 export async function imageFromFile(file: File): Promise<ChatImage> {
-  // #ifdef H5
+  // #ifdef WEB
   if (!file.size || file.type === 'image/svg+xml' || (file.type && !file.type.startsWith('image/'))) {
     throw new Error('请选择照片或截图')
   }
@@ -107,27 +110,12 @@ export async function imageFromFile(file: File): Promise<ChatImage> {
     canvas.width = canvas.height = 0
   }
   // #endif
-  // #ifndef H5
+  // #ifndef WEB
   throw new Error('请从相册选择图片')
   // #endif
 }
 
-// #ifndef H5
-async function readLocal(path: string) {
-  if (!path) throw new Error('文件读取失败')
-  return attachmentBase64({ localPath: path, id: '', name: '', size: 0 })
-}
-
-function releaseTemp(path: string) {
-  if (!path) return
-  // #ifdef APP-PLUS
-  plus.io.resolveLocalFileSystemURL(path, entry => entry.remove())
-  // #endif
-  // #ifdef MP-WEIXIN
-  uni.getFileSystemManager().unlink({ filePath: path, fail: () => {} })
-  // #endif
-}
-
+// #ifndef WEB
 function imageMime(data: string) {
   if (data.startsWith('/9j/')) return 'image/jpeg'
   if (data.startsWith('iVBORw0KGgo')) return 'image/png'
@@ -137,13 +125,14 @@ function imageMime(data: string) {
 
 async function nativeImage(original: string, size: number): Promise<ChatImage> {
   let path = original
-  // #ifdef APP-PLUS
-  if (path.startsWith('content://')) {
-    const copy = await copyAndroidImage(path, 'chat.jpg')
-    path = copy.localPath!
-  }
-  // #endif
   try {
+    // #ifdef APP-ANDROID
+    if (original.startsWith('content://')) {
+      if (size > 24 * 1024 * 1024) throw new Error('原图超过 24 MB，请选择较小的图片')
+      path = imageCacheDirectory() + '/notes-chat-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.jpg'
+      await copyMedia(original, path)
+    }
+    // #endif
     const info = await new Promise<{width: number; height: number}>((resolve, reject) =>
       uni.getImageInfo({src: path, success: resolve, fail: () => reject(new Error('图片无法打开，请换一张再试'))}))
     for (const [edge, quality] of SIZES) {
@@ -156,7 +145,7 @@ async function nativeImage(original: string, size: number): Promise<ChatImage> {
       }))
       if (!compressed && size > MAX_IMAGE_BYTES) throw new Error(IMAGE_TOO_LARGE)
       try {
-        const data = await readLocal(compressed || path)
+        const data = await readMediaBase64(compressed || path)
         if (byteCount(data) <= MAX_IMAGE_BYTES) return { data, mime: imageMime(data) }
       } finally {
         if (compressed && compressed !== path) releaseTemp(compressed)
@@ -175,7 +164,7 @@ type VoiceSession = {
   abort(): void
 }
 
-// #ifdef H5
+// #ifdef WEB
 function browserVoice(): VoiceSession {
   let stream: MediaStream | undefined
   let recorder: MediaRecorder | undefined
@@ -243,7 +232,7 @@ function browserVoice(): VoiceSession {
 }
 // #endif
 
-// #ifndef H5
+// #ifndef WEB
 // UniApp exposes one recorder for the whole runtime. Bind listeners just once,
 // including on WeChat versions that expose no way to unregister them.
 let manager: UniApp.RecorderManager | undefined
@@ -283,8 +272,8 @@ function nativeVoice(): VoiceSession {
       if (timeout !== undefined) clearTimeout(timeout)
       owner = undefined
       ended = true
-      // APP-PLUS retains its recording flag if a native error follows onStart.
-      // #ifdef APP-PLUS
+      // Release the microphone when an error interrupts an active recording.
+      // #ifdef APP-ANDROID
       if (!path && recording && !stopping) {
         try { device.stop() } catch {}
       }
@@ -325,7 +314,7 @@ function nativeVoice(): VoiceSession {
       if (aborted) throw cancelled()
       if (!path) throw new Error(failureMessage)
       try {
-        const data = await readLocal(path).catch(() => { throw new Error('读取录音失败') })
+        const data = await readMediaBase64(path).catch(() => { throw new Error('读取录音失败') })
         if (!data) throw new Error('录音为空，请多说几秒')
         if (byteCount(data) > MAX_AUDIO_BYTES) throw new Error(AUDIO_TOO_LARGE)
         return { data, extension: 'mp3' }
@@ -353,10 +342,10 @@ export function createVoiceRecorder(): VoiceRecorder {
   return {
     async start() {
       if (pending) throw new Error('请先结束当前录音')
-      // #ifdef H5
+      // #ifdef WEB
       pending = browserVoice()
       // #endif
-      // #ifndef H5
+      // #ifndef WEB
       pending = nativeVoice()
       // #endif
       const session = pending

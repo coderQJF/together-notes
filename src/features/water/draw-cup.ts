@@ -1,25 +1,29 @@
 import type { WaterMood } from '../../services/water-mood'
 
-// Only the Canvas API shared by App/H5 and WeChat is used here.
-export function drawCup(ctx: any, cups: number, mood: WaterMood, waterY: number, t: number, kick: number) {
-  const path = (points: Array<Array<number | string>>, fill?: any, stroke?: string, width = 2.4) => {
+type PathCommand =
+  | ['M' | 'L', number, number]
+  | ['Q', number, number, number, number]
+  | ['C', number, number, number, number, number, number]
+  | ['Z']
+export function drawCup(ctx: CanvasRenderingContext2D, cups: number, mood: WaterMood, waterY: number, t: number, kick: number) {
+  const path = (points: PathCommand[], fill?: string | CanvasGradient, stroke?: string, width = 2.4) => {
     ctx.beginPath()
-    for (const [command, ...args] of points) {
-      if (command === 'M') ctx.moveTo(...args)
-      if (command === 'L') ctx.lineTo(...args)
-      if (command === 'Q') ctx.quadraticCurveTo(...args)
-      if (command === 'C') ctx.bezierCurveTo(...args)
-      if (command === 'Z') ctx.closePath()
+    for (const point of points) {
+      if (point[0] === 'M') ctx.moveTo(point[1], point[2])
+      if (point[0] === 'L') ctx.lineTo(point[1], point[2])
+      if (point[0] === 'Q') ctx.quadraticCurveTo(point[1], point[2], point[3], point[4])
+      if (point[0] === 'C') ctx.bezierCurveTo(point[1], point[2], point[3], point[4], point[5], point[6])
+      if (point[0] === 'Z') ctx.closePath()
     }
-    if (fill) { ctx.setFillStyle(fill); ctx.fill() }
-    if (stroke) { ctx.setStrokeStyle(stroke); ctx.setLineWidth(width); ctx.stroke() }
+    if (fill) { ctx.fillStyle = fill; ctx.fill() }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke() }
   }
-  const ellipse = (x: number, y: number, rx: number, ry: number, fill?: any, stroke?: string) => {
+  const ellipse = (x: number, y: number, rx: number, ry: number, fill?: string | CanvasGradient, stroke?: string) => {
     const k = .5522848
     path([['M', x + rx, y], ['C', x + rx, y + ry*k, x + rx*k, y + ry, x, y + ry], ['C', x - rx*k, y + ry, x - rx, y + ry*k, x - rx, y], ['C', x - rx, y - ry*k, x - rx*k, y - ry, x, y - ry], ['C', x + rx*k, y - ry, x + rx, y - ry*k, x + rx, y], ['Z']], fill, stroke)
   }
-  const body: Array<Array<number | string>> = [['M',42,55],['Q',120,72,198,55],['L',180,230],['Q',177,249,120,250],['Q',63,249,60,230],['Z']]
-  ctx.setLineCap('round'); ctx.setLineJoin('round')
+  const body: PathCommand[] = [['M',42,55],['Q',120,72,198,55],['L',180,230],['Q',177,249,120,250],['Q',63,249,60,230],['Z']]
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'
   ellipse(120,258,82,8,'rgba(155,145,106,.12)')
   if (cups >= 4) ellipse(120,258,94 + Math.sin(t*2)*2,8,'rgba(131,192,201,.52)')
   ctx.save()
@@ -44,7 +48,7 @@ export function drawCup(ctx: any, cups: number, mood: WaterMood, waterY: number,
   ellipse(120,54,78,15,'rgba(255,252,244,.58)','#bcc3b5')
   ellipse(120,54,67,9,undefined,'#e3e5d9')
   path([['M',42,58],['L',60,229],['Q',63,249,120,250],['Q',177,249,180,229],['L',198,58]],undefined,'#b6bfb2')
-  const face = (p: Array<Array<number | string>>, fill?: string, color = '#426c6c', width = 3) => path(p,fill,color,width)
+  const face = (p: PathCommand[], fill?: string, color = '#426c6c', width = 3) => path(p,fill,color,width)
   if (mood === 'dry') {
     face([['M',87,181],['L',105,185],['M',135,185],['L',153,181],['M',109,202],['L',115,199],['L',120,203],['L',125,199],['L',131,202]])
     face([['M',87,174],['L',102,177],['M',138,177],['L',153,174]],undefined,'#426c6c',2)

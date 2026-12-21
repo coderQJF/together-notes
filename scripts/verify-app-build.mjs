@@ -1,27 +1,58 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { compareVersions } from '../src/services/app-update-rules.ts'
 
-export function verifyAppBuild(compiled, { appId, version, nativeRuntimeVersion }) {
+const appVersion = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/
+const sdkVersion = /^\d+\.\d+(?:\.\d+)*$/
+
+export function verifyAppBuild(compiled, { appId, version, versionCode, nativeRuntimeVersion, compilerRuleVersion }) {
   if (!appId || compiled?.id !== appId) throw new Error('构建产物的 AppID 与源清单不一致')
-  if (!version || compiled.version?.name !== version) throw new Error('构建产物的资源版本不一致，请重新构建 App')
-  const compiler = compiled.plus?.['uni-app']?.compilerVersion
-  if (!nativeRuntimeVersion || compiler !== nativeRuntimeVersion) {
-    throw new Error(`App 编译器 ${compiler || '未知'} 与目标原生 SDK ${nativeRuntimeVersion || '未配置'} 不一致，已停止打包`)
+  if (!version || compiled.version?.name !== version || String(compiled.version.code) !== String(versionCode)) {
+    throw new Error('构建产物的资源版本不一致，请重新构建 App')
+  }
+  const x = compiled['uni-app-x']
+  if (x?.vapor !== true || compiled.plus || compiled['app-ios'] || compiled['app-harmony'] || compiled['app-wgtu']) {
+    throw new Error('仅支持 Android Vapor 完整资源包')
+  }
+  if (!Number.isSafeInteger(compilerRuleVersion) || compilerRuleVersion <= 0 || x.compilerRuleVersion !== compilerRuleVersion) {
+    throw new Error('Vapor 字节码编译规则版本与原生基座不匹配')
+  }
+  if (!sdkVersion.test(nativeRuntimeVersion) || x.compilerVersion !== nativeRuntimeVersion
+      || !sdkVersion.test(x.minRuntimeVersion) || compareVersions(x.minRuntimeVersion, nativeRuntimeVersion) > 0) {
+    throw new Error(`App 编译器 ${x.compilerVersion || '未知'} 与目标原生 SDK ${nativeRuntimeVersion || '未配置'} 不兼容`)
   }
 }
 
-export async function readVerifiedAppBuild() {
-  const [pkg, source, updateConfig, compiled] = await Promise.all(
-    ['package.json', 'src/manifest.json', 'app-update.json', 'dist/build/app/manifest.json']
-      .map(async path => JSON.parse(await readFile(path, 'utf8'))),
+export async function readAppTarget() {
+  const [pkg, source, updateConfig] = await Promise.all(
+    ['package.json', 'src/manifest.json', 'app-update.json'].map(async path => JSON.parse(await readFile(path, 'utf8'))),
   )
-  const appId = source.appid
-  const version = pkg.version
+  const { appid: appId, versionName: version, versionCode } = source
   if (!/^__UNI__[A-Z0-9]{6,32}$/i.test(appId)) throw new Error('无效的 DCloud AppID')
-  if (version !== source.versionName) throw new Error('package.json 与 manifest.json 版本不一致')
-  const { nativeRuntimeVersion } = updateConfig
-  verifyAppBuild(compiled, { appId, version, nativeRuntimeVersion })
-  console.log(`App 资源 ${version} 编译器与目标原生 SDK 均为 ${nativeRuntimeVersion}`)
-  return { appId, version, updateConfig }
+  if (source['uni-app-x']?.vapor !== true) throw new Error('manifest.json 未启用 Vapor')
+  if (!appVersion.test(version) || version !== pkg.version || !/^[1-9]\d*$/.test(versionCode)) {
+    throw new Error('请核对 package.json 和 manifest.json 中的版本号')
+  }
+  const { nativeMinVersion, nativeRuntimeVersion, compilerRuleVersion } = updateConfig
+  if (!appVersion.test(nativeMinVersion) || compareVersions(nativeMinVersion, '1.0.0') < 0 || compareVersions(nativeMinVersion, version) > 0) {
+    throw new Error('Vapor 最低原生版本必须在 1.0.0 与当前资源版本之间')
+  }
+  return { appId, version, versionCode, nativeRuntimeVersion, compilerRuleVersion, updateConfig }
+}
+
+export async function readVerifiedAppBuild() {
+  const target = await readAppTarget()
+  const dir = resolve('dist/build/app')
+  const compiled = JSON.parse(await readFile(resolve(dir, 'manifest.json'), 'utf8'))
+  verifyAppBuild(compiled, target)
+  for (const file of ['app-service.js', 'app-config.js']) {
+    const info = await stat(resolve(dir, file))
+    if (!info.isFile() || !info.size) throw new Error(`缺失 Android Vapor 启动资源 ${file}`)
+  }
+  const bytecode = await readdir(resolve(dir, 'bytes'), { recursive: true, withFileTypes: true })
+  if (!bytecode.some(file => file.isFile() && file.name.endsWith('.bytes'))) throw new Error('未生成 Android Vapor 字节码')
+  console.log(`Android Vapor ${target.version}，编译器 ${target.nativeRuntimeVersion}，编译规则版本 ${target.compilerRuleVersion}`)
+  return target
 }
 
 if (import.meta.main) await readVerifiedAppBuild()

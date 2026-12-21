@@ -1,40 +1,68 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
-import { readVerifiedAppBuild } from './verify-app-build.mjs'
+import { zstdDecompressSync } from 'node:zlib'
+import AdmZip from 'adm-zip'
+import { VAPOR_UPDATE_PATH } from '../src/services/app-update-rules.ts'
+import { readAppTarget, verifyAppBuild } from './verify-app-build.mjs'
 
-const appDirectory = resolve('dist/build/app')
-const outputDirectory = resolve('dist/build/h5/app-updates')
-const { appId, version, updateConfig } = await readVerifiedAppBuild()
-await mkdir(outputDirectory, { recursive: true })
-
-const finalName = `${appId}-${version}.wgt`
-const finalPath = resolve(outputDirectory, finalName)
-const temporaryPath = resolve(outputDirectory, `${finalName}.zip`)
-await rm(temporaryPath, { force: true })
-await rm(finalPath, { force: true })
-
-let packed
-if (process.platform === 'win32') {
-  const quote = value => `'${value.replaceAll("'", "''")}'`
-  packed = spawnSync('powershell.exe', ['-NoProfile', '-Command', `Compress-Archive -Path ${quote(resolve(appDirectory, '*'))} -DestinationPath ${quote(temporaryPath)} -CompressionLevel Optimal`], { encoding: 'utf8', windowsHide: true })
-} else {
-  packed = spawnSync('zip', ['-q', '-r', temporaryPath, '.'], { cwd: appDirectory, encoding: 'utf8' })
+// HBuilder's Vapor exporter wraps the www/ ZIP in Zstandard. Read it in memory
+// and publish the original bytes unchanged. A classic ZIP is never a fallback.
+export function verifyAndroidWgt(bytes, target) {
+  if (bytes.length < 4 || bytes.readUInt32LE(0) !== 0xfd2fb528) throw new Error('需要 HBuilder 导出的 Zstandard 格式 Vapor WGT')
+  const zip = new AdmZip(zstdDecompressSync(bytes, { maxOutputLength: 256 * 1024 * 1024 }))
+  const names = new Set()
+  let bytecode = false
+  for (const entry of zip.getEntries()) {
+    const name = entry.entryName
+    if (!name.startsWith('www/') || name.includes('\\') || name.split('/').includes('..') || names.has(name)) {
+      throw new Error(`WGT 文件路径异常：${name}`)
+    }
+    names.add(name)
+    if (/^www\/bytes\/.+\.bytes$/.test(name) && entry.header.size > 0) bytecode = true
+  }
+  if (!bytecode || !zip.readFile('www/app-service.js')?.length || !zip.readFile('www/app-config.js')?.length) {
+    throw new Error('WGT 缺失 Vapor 字节码或启动资源')
+  }
+  const manifest = zip.readFile('www/manifest.json')
+  if (!manifest?.length) throw new Error('WGT 缺失 manifest.json')
+  const compiled = JSON.parse(manifest.toString('utf8'))
+  verifyAppBuild(compiled, target)
+  return compiled['uni-app-x']
 }
-if (packed.status !== 0) throw new Error(`WGT 打包失败：${packed.stderr || packed.stdout}`)
-await rename(temporaryPath, finalPath)
-const bytes = await readFile(finalPath)
-const latest = {
-  appId,
-  resourceVersion: version,
-  compilerVersion: updateConfig.nativeRuntimeVersion,
-  nativeMinVersion: String(updateConfig.nativeMinVersion || version),
-  wgtUrl: `/app-updates/${finalName}`,
-  sha256: createHash('sha256').update(bytes).digest('hex'),
-  size: bytes.length,
-  releaseNotes: String(updateConfig.releaseNotes || ''),
-  mandatory: updateConfig.mandatory === true,
+
+export async function packageAppUpdate() {
+  const target = await readAppTarget()
+  const { appId, version, updateConfig } = target
+  const project = resolve(process.env.VAPOR_PROJECT_DIR || 'dist/vapor/project')
+  const source = resolve(project, 'unpackage/release/app-android', appId + '.wgt')
+  const bytes = await readFile(source).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    throw new Error(`找不到 ${source}，请先在 HBuilder 中为 Android 发行 Vapor WGT`)
+  })
+  const compiler = verifyAndroidWgt(bytes, target)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const name = `${appId}-${version}-${sha256.slice(0, 12)}.wgt`
+  const latest = {
+    appId,
+    resourceVersion: version,
+    compilerVersion: compiler.compilerVersion,
+    compilerRuleVersion: compiler.compilerRuleVersion,
+    minRuntimeVersion: compiler.minRuntimeVersion,
+    nativeMinVersion: updateConfig.nativeMinVersion,
+    wgtUrl: `${VAPOR_UPDATE_PATH}/${name}`,
+    sha256,
+    size: bytes.length,
+    releaseNotes: String(updateConfig.releaseNotes || ''),
+    mandatory: updateConfig.mandatory === true,
+  }
+  const output = resolve('dist/build/h5', VAPOR_UPDATE_PATH.slice(1))
+  await mkdir(output, { recursive: true })
+  await writeFile(resolve(output, name), bytes)
+  const temp = resolve(output, `latest.${process.pid}.tmp`)
+  await writeFile(temp, `${JSON.stringify(latest, null, 2)}\n`)
+  await rename(temp, resolve(output, 'latest.json'))
+  console.log(`已校验并复制 Android Vapor WGT：${name} (${bytes.length} bytes)`)
 }
-await writeFile(resolve(outputDirectory, 'latest.json'), `${JSON.stringify(latest, null, 2)}\n`)
-console.log(`已生成 App 资源更新包：${finalPath} (${bytes.length} bytes)`)
+
+if (import.meta.main) await packageAppUpdate()

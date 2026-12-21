@@ -6,7 +6,7 @@ export const openNativeGba : OpenNativeGba = function (
   gameIdentity : string,
   sessionId : string
 ) : boolean {
-  const activity = UTSAndroid.getUniActivity()
+  const activity = UTSAndroid.getTopPageActivity() ?? UTSAndroid.getUniActivity()
   if (activity == null) return false
   return NativeGbaLauncher.open(activity, romPath, gameTitle, gameIdentity, sessionId)
 }

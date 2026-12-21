@@ -1,0 +1,39 @@
+import { ImportReaderText, SaveGameFile, GameFileMatches, DeleteGameFile } from '../interface.uts'
+
+export const importReaderText: ImportReaderText = function (
+  path: string,
+  progress: (bytes: number, decoding: boolean) => void,
+  complete: (error: string, text: string, bytes: number) => void
+) {
+  const context = UTSAndroid.getAppContext()
+  if (context == null) {
+    complete('无法打开应用文件目录', '', 0)
+    return
+  }
+  MediaFiles.readText(context, path, progress, complete)
+}
+
+export const saveGameFile: SaveGameFile = function (
+  path: string,
+  expectedSize: number,
+  expectedSha: string,
+  cloud: boolean,
+  progress: (bytes: number) => void,
+  complete: (error: string, absolutePath: string, size: number, sha256: string) => void
+) {
+  const context = UTSAndroid.getAppContext()
+  if (context == null) {
+    complete('无法打开应用文件目录', '', 0, '')
+    return
+  }
+  MediaFiles.saveGame(context, path, expectedSize, expectedSha, cloud, progress, complete)
+}
+
+export const gameFileMatches: GameFileMatches = function (path: string, size: number): boolean {
+  return MediaFiles.matches(path, size)
+}
+
+export const deleteGameFile: DeleteGameFile = function (path: string) {
+  const context = UTSAndroid.getAppContext()
+  if (context != null) MediaFiles.remove(context, path)
+}

@@ -19,6 +19,8 @@ import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.RemoteViews
@@ -31,6 +33,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
 
 private const val PREFS_NAME = "together_home_widget"
 private const val NOTES_KEY = "notes_json"
@@ -38,6 +41,7 @@ private const val SELECTION_PREFIX = "selection:"
 private const val DEFAULT_SELECTION_KEY = "selection:default"
 private const val QUOTE_SELECTION_ID = "__together_quote__"
 private const val EXTRA_ROUTE = "home_widget_route"
+private val pendingRoute = AtomicReference("")
 private const val MAX_NOTES = 60
 private const val MAX_IMAGES_PER_NOTE = 10
 private const val IMAGE_DIRECTORY = "widget-images"
@@ -284,18 +288,20 @@ internal object TogetherHomeWidgetRenderer {
     }
 
     private fun launchPendingIntent(context: Context, appWidgetId: Int, note: TogetherWidgetNote?): PendingIntent? {
-        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
-        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        val launcher = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
+        // The launcher and the visible page can be different Activities.
+        // Deliver the route independently without clearing the current page.
+        val intent = Intent(context, WidgetRouteActivity::class.java)
         if (note != null) {
             intent.putExtra(EXTRA_ROUTE, "/pages/detail/detail?id=${Uri.encode(note.id)}")
             intent.data = Uri.parse("together-notes://widget/note/${Uri.encode(note.id)}")
         } else {
             intent.data = Uri.parse("together-notes://widget/home")
         }
-        return PendingIntent.getActivity(
+        return PendingIntent.getActivities(
             context,
             appWidgetId,
-            intent,
+            arrayOf(launcher, intent),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
@@ -331,6 +337,7 @@ object TogetherHomeWidgetNative {
 
     @JvmStatic
     fun clearNotes(context: Context): Boolean = try {
+        pendingRoute.set("")
         TogetherHomeWidgetStore.clearNotes(context)
         TogetherHomeWidgetRenderer.updateAll(context)
         true
@@ -347,6 +354,7 @@ object TogetherHomeWidgetNative {
     @JvmStatic
     fun requestPin(activity: Activity): Boolean {
         return try {
+            if (activity.isFinishing || activity.isDestroyed) return false
             if (!isPinSupported(activity)) return false
             AppWidgetManager.getInstance(activity).requestPinAppWidget(
                 ComponentName(activity, TogetherNoteWidgetProvider::class.java),
@@ -362,10 +370,22 @@ object TogetherHomeWidgetNative {
     fun selectNote(context: Context, noteId: String): Boolean = TogetherHomeWidgetStore.selectAll(context, noteId.trim().take(200))
 
     @JvmStatic
+    fun takePendingRoute(): String = pendingRoute.getAndSet("")
+
+    @JvmStatic
     fun consumeRoute(activity: Activity): String {
+        // Existing pinned cards can still carry a pre-1.0 launcher extra.
         val route = activity.intent?.getStringExtra(EXTRA_ROUTE).orEmpty().take(500)
         if (route.isNotBlank()) activity.intent?.removeExtra(EXTRA_ROUTE)
-        return route
+        return takePendingRoute().ifBlank { route }
+    }
+}
+
+class WidgetRouteActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        pendingRoute.set(intent.getStringExtra(EXTRA_ROUTE).orEmpty().take(500))
+        finish()
     }
 }
 
@@ -438,11 +458,28 @@ class TogetherNoteWidgetConfigureActivity : Activity() {
             finish()
             return
         }
-        window.statusBarColor = Color.parseColor("#FAF8F2")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        showContent(buildContent())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showContent(content: View) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            val margin = dp(24)
+            content.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(margin + safe.left, margin + safe.top, margin + safe.right, margin + safe.bottom)
+                insets
+            }
+            setContentView(content)
+            val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(lightBars, lightBars)
+        } else {
+            window.statusBarColor = Color.parseColor("#FAF8F2")
             window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            setContentView(content)
         }
-        setContentView(buildContent())
     }
 
     private fun buildContent(): View {
@@ -594,7 +631,6 @@ class TogetherNoteWidgetConfigureActivity : Activity() {
                 setOnClickListener {
                     finishWithWidget()
                     packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
-                        launch.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                         startActivity(launch)
                     }
                 }

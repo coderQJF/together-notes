@@ -1,5 +1,6 @@
 {
-  "minSdkVersion": 21,
+  "minSdkVersion": 23,
+  "abis": ["arm64-v8a", "armeabi-v7a"],
   "dependencies": [
     "net.java.dev.jna:jna:5.19.1@aar"
   ]

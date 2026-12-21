@@ -9,12 +9,56 @@
         '<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0' +
         (coverSupport ? ', viewport-fit=cover' : '') + '" />')
     </script>
-    <title></title>
+    <title>小记</title>
+    <!-- Vapor scopes component styles and rewrites input/textarea selectors.
+         Size the native Web controls inside the generated wrappers here. -->
+    <style>
+      /* Do not let a horizontal competition list or long URL set the page width. */
+      .shell { width: 100%; min-width: 0; box-sizing: border-box; }
+      [uni-input] .uni-input-wrapper,
+      [uni-textarea] .uni-textarea-wrapper {
+        position: relative;
+        flex: 1 1 auto;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+      [uni-input] .uni-input-input,
+      [uni-textarea] .uni-textarea-textarea {
+        display: block;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+        border: none;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: inherit;
+        box-sizing: border-box;
+      }
+      [uni-input] .uni-input-placeholder,
+      [uni-textarea] .uni-textarea-placeholder { pointer-events: none; }
+      [uni-input] .uni-input-placeholder { position: absolute; inset: 0; transform: none; display: flex; align-items: center; }
+      [uni-textarea] .uni-textarea-textarea { position: absolute; inset: 0; resize: none; }
+      [uni-textarea] .uni-textarea-line,
+      [uni-textarea] .uni-textarea-compute {
+        visibility: hidden;
+        pointer-events: none;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        width: 100%;
+      }
+      [uni-textarea] .uni-textarea-line { position: absolute; }
+      [uni-textarea] .uni-textarea-compute:not(.uni-textarea-compute-auto-height) { position: absolute !important; }
+    </style>
     <!--preload-links-->
     <!--app-context-->
   </head>
   <body>
     <div id="app"><!--app-html--></div>
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/main.uts"></script>
   </body>
 </html>

@@ -21,6 +21,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: node scripts/install-hbuilder.mjs
       - run: npm run type-check
       - run: npm test
       - run: npm run build:h5

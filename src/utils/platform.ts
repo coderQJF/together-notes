@@ -1,3 +1,6 @@
+// #ifdef APP-ANDROID
+import { openWebUrl } from '@/uni_modules/together-links'
+// #endif
 function copyWithNotice(value: string, title = '链接已复制') {
   uni.setClipboardData({ data: value, success: () => uni.showToast({ title, icon: 'none' }) })
 }
@@ -10,9 +13,9 @@ export function openExternalUrl(url: string) {
   // #ifdef H5
   window.open(url, '_blank', 'noopener,noreferrer')
   // #endif
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   try {
-    plus.runtime.openURL(url, () => copyWithNotice(url))
+    if (!openWebUrl(url)) copyWithNotice(url)
   } catch {
     copyWithNotice(url)
   }
@@ -23,9 +26,9 @@ export function openExternalUrl(url: string) {
 }
 
 export function shareText({ title, content, href = '' }: { title: string; content: string; href?: string }) {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   try {
-    plus.share.sendWithSystem({ type: 'text', title, content, href }, () => {}, () => copyWithNotice(href || content, '分享内容已复制'))
+    uni.shareWithSystem({ type: 'text', summary: [title, content, href].filter(Boolean).join('\n'), fail: () => copyWithNotice(href || content, '分享内容已复制') })
     return
   } catch {
     copyWithNotice(href || content, '分享内容已复制')

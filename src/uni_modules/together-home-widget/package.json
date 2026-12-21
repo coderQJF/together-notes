@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "在 Android 与华为桌面显示可选择的小记卡片",
   "engines": {
-    "HBuilderX": "^4.81"
+    "HBuilderX": "^5.39"
   },
   "dcloudext": {
     "type": "uts",
@@ -25,7 +25,7 @@
         },
         "App": {
           "app-android": {
-            "minVersion": "21"
+            "minVersion": "23"
           },
           "app-ios": {
             "minVersion": "x"

@@ -32,7 +32,7 @@ export const clearHomeWidgetNotes : HomeWidgetBooleanAction = function () : bool
 }
 
 export const requestHomeWidgetPin : HomeWidgetBooleanAction = function () : boolean {
-  const activity = UTSAndroid.getUniActivity()
+  const activity = UTSAndroid.getTopPageActivity() ?? UTSAndroid.getUniActivity()
   if (activity == null) return false
   return TogetherHomeWidgetNative.requestPin(activity)
 }
@@ -50,7 +50,7 @@ export const selectHomeWidgetNote : HomeWidgetStringAction = function (noteId : 
 }
 
 export const consumeHomeWidgetRoute : HomeWidgetRouteAction = function () : string {
-  const activity = UTSAndroid.getUniActivity()
-  if (activity == null) return ''
+  const activity = UTSAndroid.getTopPageActivity() ?? UTSAndroid.getUniActivity()
+  if (activity == null) return TogetherHomeWidgetNative.takePendingRoute()
   return TogetherHomeWidgetNative.consumeRoute(activity)
 }

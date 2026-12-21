@@ -1,7 +1,11 @@
 import { offlineItems } from './offline-items'
 import { guestWorkspace, guestUser } from './guest-workspace'
-// #ifdef APP-PLUS
-import { copyAndroidImage } from './local-images'
+import { saveNoteImage } from './local-images'
+// #ifdef WEB
+import { imageMime, webImageBytes } from './local-images'
+// #endif
+// #ifndef WEB
+import { availableImage, readMediaBase64, resolveImagePath } from './local-images'
 // #endif
 
 export interface Attachment {id:string;name:string;size:number;localPath?:string}
@@ -19,10 +23,42 @@ export interface HomeSnapshot {user:User;items:Item[];messages:Message[];savedAt
 
 const HOME_SNAPSHOT_KEY='home-snapshot-v1'
 
+// Both Android runtimes scope DCStorage to the appId. Normally the runtime
+// unwraps 0.11.3 values. If an old wrapper is exposed, decode it read-only.
+// Never reset, bulk-copy or cross-import another account's storage.
+function readStoredObject(key: string): unknown {
+  const value: unknown = uni.getStorageSync(key)
+  if (typeof value !== 'string' || !value.startsWith('{')) return value
+  try {
+    const wrapped = JSON.parse(value)
+    if (wrapped?.type === 'object' && wrapped.data && typeof wrapped.data === 'object' && Object.keys(wrapped).length === 2) return wrapped.data
+  } catch {}
+  return value
+}
+
+const itemStorage = {
+  read: readStoredObject,
+  write(key: string, value: unknown) {
+    const previous = readStoredObject(key)
+    if (previous != null && previous !== '' && !Array.isArray(previous)) {
+      throw new Error('本机旧记录无法读取，已保留原数据，请勿卸载应用')
+    }
+    uni.setStorageSync(key, value)
+    // Native setStorageSync may silently fail on a full device. In particular
+    // do not allow guest import to clear its source after a failed outbox save.
+    const saved = readStoredObject(key)
+    if (!Array.isArray(saved) || !Array.isArray(value) || saved.length !== value.length ||
+        saved.some((entry, index) => entry?.id !== value[index]?.id ||
+          entry?.revision !== value[index]?.revision || entry?.updatedAt !== value[index]?.updatedAt)) {
+      throw new Error('本机保存失败，请检查可用空间')
+    }
+  },
+}
+
 export function readHomeSnapshot(session:string):HomeSnapshot|null{
  if(!session)return null
  try{
-  const cached=uni.getStorageSync(HOME_SNAPSHOT_KEY) as {session?:string;snapshot?:HomeSnapshot}|null
+  const cached=readStoredObject(HOME_SNAPSHOT_KEY) as {session?:string;snapshot?:HomeSnapshot}|null
   if(!cached||cached.session!==session||!cached.snapshot?.user||!Array.isArray(cached.snapshot.items)||!Array.isArray(cached.snapshot.messages))return null
   return cached.snapshot
  }catch{return null}
@@ -60,20 +96,33 @@ export function apiAssetUrl(value?: string | null) {
   return base.replace(/\/api$/i, '') + value
 }
 
+function requireSession(session: string) {
+  if (String(uni.getStorageSync('session') || '') !== session) {
+    throw new ApiError('账号已切换，请重新打开内容', 409, 'SESSION_CHANGED')
+  }
+}
+
+function expireSession(session: string) {
+  if (session && uni.getStorageSync('session') === session) {
+    uni.removeStorageSync('session')
+    clearHomeSnapshot()
+  }
+}
+
 const remoteRequest = <T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', data?: unknown, options: { timeout?: number } = {}): Promise<T> => {
-const authorizedSession=String(uni.getStorageSync('session')||'')
+const authorizedSession=path.startsWith('/auth/') ? '' : String(uni.getStorageSync('session')||'')
 return new Promise((resolve, reject) => uni.request({
   url: apiBase() + path,
   method,
   timeout: options.timeout ?? 15000,
   data: data as any,
-  header: { Authorization: 'Bearer ' + authorizedSession },
+  header: authorizedSession ? { Authorization: 'Bearer ' + authorizedSession } : {},
   success: response => {
     if (response.statusCode >= 200 && response.statusCode < 300) {
       resolve(response.data as T)
       return
     }
-    if (response.statusCode === 401 && uni.getStorageSync('session') === authorizedSession) { uni.removeStorageSync('session'); clearHomeSnapshot() }
+    if (response.statusCode === 401) expireSession(authorizedSession)
     const body = response.data as { message?: string; code?: string; error?: { message?: string; code?: string } } | undefined
     reject(new ApiError(body?.error?.message || body?.message || '请求失败', response.statusCode, body?.error?.code || body?.code || `HTTP_${response.statusCode}`))
   },
@@ -93,8 +142,8 @@ export function cachedHome() {
  if(!snapshot)return null
  return {...snapshot,items:outbox(snapshot.user).merge(snapshot.items)}
 }
-const outbox=(user:User)=>offlineItems(user.id,{read:key=>uni.getStorageSync(key),write:(key,value)=>uni.setStorageSync(key,value)})
-const guestStore=()=>guestWorkspace({read:key=>uni.getStorageSync(key),write:(key,value)=>uni.setStorageSync(key,value)})
+const outbox=(user:User)=>offlineItems(user.id,itemStorage)
+const guestStore=()=>guestWorkspace(itemStorage)
 export const isGuestSession=()=>!uni.getStorageSync('session')
 export const guestItemCount=()=>guestStore().items().length
 export function openAccountLogin(){uni.navigateTo({url:'/pages/index/index?login=1'})}
@@ -108,9 +157,9 @@ export async function importGuestItems(){
 }
 export function hasPendingOfflineItems(){const home=cachedHome();return Boolean(home&&outbox(home.user).pending().length)}
 const syncJobs=new Map<string,Promise<void>>()
-async function prepareItemUploads(payload:Item){
+async function prepareItemUploads(payload:Item, session:string){
  const attachments:Attachment[]=[]
- for(const file of payload.attachments||[])attachments.push(file.localPath&&file.id.startsWith('local-file-')?await uploadAttachment({path:file.localPath,name:file.name},0):{id:file.id,name:file.name,size:file.size})
+ for(const file of payload.attachments||[])attachments.push(file.localPath&&file.id.startsWith('local-file-')?await uploadAttachment(file,session):{id:file.id,name:file.name,size:file.size})
  const ids=new Map((payload.attachments||[]).map((file,index)=>[file.id,attachments[index]?.id]))
  return {...payload,attachments,blocks:payload.blocks?.map(block=>({...block,attachmentId:ids.get(block.attachmentId||'')||block.attachmentId}))}
 }
@@ -137,7 +186,7 @@ export function syncOfflineItems():Promise<void>{
  const job=readiness.then(()=>store.flush(async(path,method,data)=>{
   if(uni.getStorageSync('session')!==session)throw new Error('账号已切换')
   const payload=data as Item|undefined
-  const body=payload?await prepareItemUploads(payload):undefined
+  const body=payload?await prepareItemUploads(payload,session):undefined
   if(uni.getStorageSync('session')!==session)throw new Error('账号已切换')
   return retainLocalImages(await remoteRequest<Item>(path,method,body),payload)
  },item=>{
@@ -198,11 +247,13 @@ export async function request<T>(path:string,method:'GET'|'POST'|'PUT'|'DELETE'=
   // Publish any locally created item before changing its scope or making a share link.
   if(method!=='GET'&&/^\/items\//.test(path))await syncOfflineItems()
   const itemWrite=payload&&(path==='/items'||itemRoute)&&(method==='POST'||method==='PUT')
-  const body=itemWrite?await prepareItemUploads(payload):data
+  requireSession(session)
+  const body=itemWrite?await prepareItemUploads(payload,session):data
+  requireSession(session)
   const response=await remoteRequest<T>(path,method,body,options)
   const result=itemWrite?retainLocalImages(response as Item,payload) as T:response
   if(path==='/me'&&method==='DELETE'&&snapshot){uni.removeStorageSync(`offline-items-v1:${snapshot.user.id}`);uni.removeStorageSync(`water-v1:${snapshot.user.id}`)}
-  if(session!==String(uni.getStorageSync('session')||''))throw new ApiError('账号已切换，请重新打开内容',409,'SESSION_CHANGED')
+  requireSession(session)
   if(path==='/items'&&method==='GET'&&snapshot){const latest=cachedHome();return outbox(snapshot.user).merge((result as Item[]).map(item=>retainLocalImages(item,latest?.items.find(value=>value.id===item.id)))) as T}
   if(path==='/me'&&method==='GET')saveHomeSnapshot(session,{user:result as User,items:cachedHome()?.items||[],messages:cachedHome()?.messages||[]})
   return result
@@ -239,134 +290,155 @@ export async function getCloudNovelCatalog(id:string){return request<CloudNovelC
 export async function getCloudNovelChapter(id:string,chapterIndex:number){return request<CloudNovelChapter>('/novels/'+encodeURIComponent(id)+'/chapters/'+Math.max(0,Math.floor(chapterIndex)),'GET',undefined,{timeout:30000})}
 export async function listCloudGames(){return (await request<{items:CloudGame[]}>('/games')).items}
 export function cloudGameDownloadUrl(id:string){return apiBase()+'/games/'+encodeURIComponent(id)+'/download'}
-function imageName(file:any,index:number){
- const original=String(file?.name||'').trim();if(original)return original.slice(0,150)
- const path=String(file?.path||file?.tempFilePath||'');const match=path.match(/\.([a-z0-9]{2,5})(?:[?#].*)?$/i);const extension=match?.[1]?.toLowerCase()||'jpg'
- return `图片-${Date.now()}-${index+1}.${extension}`
+function imageName(file: ImageSelection, index: number) {
+  const original = String(file.name || '').trim()
+  if (original) return original.slice(0, 150)
+  const match = (file.path || file.tempFilePath || '').match(/\.([a-z0-9]{2,5})(?:[?#].*)?$/i)
+  return '图片-' + Date.now() + '-' + (index + 1) + '.' + (match?.[1]?.toLowerCase() || 'jpg')
 }
 
-async function readUploadBytes(file:any):Promise<ArrayBuffer>{
- const path=String(file?.path||file?.tempFilePath||'')
- let bytes:ArrayBuffer;
- // #ifdef H5
- bytes=await fetch(path).then(r=>r.arrayBuffer());
- // #endif
- // #ifdef MP-WEIXIN
- bytes=await new Promise<ArrayBuffer>((resolve,reject)=>uni.getFileSystemManager().readFile({filePath:path,success:r=>resolve(r.data as ArrayBuffer),fail:()=>reject(new Error('读取图片失败'))}));
- // #endif
- // #ifdef APP-PLUS
- bytes=await new Promise<ArrayBuffer>((resolve,reject)=>plus.io.resolveLocalFileSystemURL(path,(entry:any)=>entry.file((f:any)=>{const reader=new plus.io.FileReader();reader.onloadend=(e:any)=>resolve(uni.base64ToArrayBuffer(e.target.result.split(',')[1]));reader.onerror=()=>reject(new Error('读取图片失败'));reader.readAsDataURL(f)}),()=>reject(new Error('读取图片失败'))));
- // #endif
- return bytes!
+type ImageSelection = { path?: string; tempFilePath?: string; name?: string; size?: number }
+type UploadResult = { statusCode: number; data: unknown }
+async function uploadAttachment(file: Attachment, session: string): Promise<Attachment> {
+  if (!file.localPath) throw new Error('读取图片失败')
+  if (file.size > 12 * 1024 * 1024) throw new Error('单张图片不能超过 12MB')
+  const url = apiBase() + '/files'
+  const header = { Authorization: 'Bearer ' + session, 'X-File-Name': encodeURIComponent(file.name) }
+  let response: UploadResult
+  // #ifdef WEB
+  const data = await webImageBytes(file.localPath)
+  requireSession(session)
+  response = await new Promise<UploadResult>((resolve, reject) => uni.request({
+    url, method: 'POST', data, header: { ...header, 'Content-Type': 'application/octet-stream' },
+    success: resolve, fail: () => reject(new ApiError('上传失败')),
+  }))
+  // #endif
+  // #ifndef WEB
+  const filePath = await resolveImagePath(file.localPath)
+  requireSession(session)
+  response = await new Promise<UploadResult>((resolve, reject) => uni.uploadFile({
+    url, filePath, name: 'file', header,
+    success: resolve, fail: () => reject(new ApiError('上传失败，请检查本机图片和网络')),
+  }))
+  // #endif
+  requireSession(session)
+  const { data: body, statusCode } = response!
+  if (statusCode === 401) expireSession(session)
+  let payload: (Attachment & { error?: { message?: string }; message?: string }) | undefined
+  try { payload = typeof body === 'string' ? JSON.parse(body) : body as typeof payload } catch {}
+  if (statusCode >= 200 && statusCode < 300 && payload?.id) {
+    return { id: payload.id, name: payload.name, size: payload.size }
+  }
+  throw new ApiError(payload?.error?.message || payload?.message || '上传失败', statusCode)
 }
 
-async function uploadAttachment(file:any,index:number):Promise<Attachment>{
- const name=imageName(file,index)
- // Android 相册可能返回 content:// URI，交给原生上传通道直接读取。
- // #ifdef APP-PLUS
- const path=String(file?.path||file?.tempFilePath||'')
- if(!path)throw new Error('读取图片失败')
- if(Number(file?.size||0)>12*1024*1024)throw new Error('单张图片不能超过 12MB')
- return new Promise((resolve,reject)=>uni.uploadFile({
-  url:apiBase()+'/files',
-  filePath:path,
-  name:'file',
-  header:{Authorization:'Bearer '+uni.getStorageSync('session'),'X-File-Name':encodeURIComponent(name)},
-  success:r=>{
-   let payload:any={}
-   try{payload=typeof r.data==='string'?JSON.parse(r.data):r.data}catch{}
-   if(r.statusCode>=200&&r.statusCode<300&&payload?.id){resolve(payload as Attachment);return}
-   if(r.statusCode===401)uni.removeStorageSync('session')
-   reject(new ApiError(payload?.error?.message||payload?.message||'上传失败',r.statusCode))
-  },
-  fail:()=>reject(new ApiError('上传失败')),
- }))
- // #endif
- // #ifndef APP-PLUS
- const bytes=await readUploadBytes(file)
- if(bytes.byteLength>12*1024*1024)throw new Error('单张图片不能超过 12MB');
- return new Promise((resolve,reject)=>uni.request({url:(import.meta.env.VITE_API_BASE||'/api')+'/files',method:'POST',data:bytes,header:{Authorization:'Bearer '+uni.getStorageSync('session'),'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(name)},success:r=>r.statusCode===200?resolve(r.data as Attachment):reject(new ApiError((r.data as any).message||'上传失败',r.statusCode)),fail:()=>reject(new ApiError('上传失败'))}));
- // #endif
+export function uploadImagePath(path: string, name = '手写-' + Date.now() + '.png'): Promise<Attachment> {
+  return saveNoteImage(path, name)
 }
 
-export function uploadImagePath(path:string,name=`手写-${Date.now()}.png`):Promise<Attachment>{
- return keepLocalImage({path,tempFilePath:path,name},0)
+export async function attachImages(count = 10): Promise<Attachment[]> {
+  const selected = await new Promise<UniApp.ChooseImageSuccessCallbackResult>((resolve, reject) => uni.chooseImage({
+    count: Math.max(1, Math.min(10, Math.floor(count))), sourceType: ['album'],
+    // #ifdef APP-ANDROID
+    ...{ albumMode: 'system' },
+    // #endif
+    success: resolve,
+    fail: error => reject(new Error(/cancel|取消/i.test(error.errMsg) ? '未选择图片' : '无法选择图片，请检查相册权限')),
+  }))
+  const files = (Array.isArray(selected.tempFiles) ? selected.tempFiles : [selected.tempFiles]) as ImageSelection[]
+  const paths = Array.isArray(selected.tempFilePaths) ? selected.tempFilePaths : [selected.tempFilePaths]
+  const attachments: Attachment[] = []
+  for (let index = 0; index < Math.max(paths.length, files.length); index++) {
+    const file = files[index] || {}
+    const path = file.path || file.tempFilePath || paths[index]
+    if (!path) throw new Error('未选择图片')
+    const name = imageName({ name: file.name, path }, index)
+    attachments.push(await saveNoteImage(path, name, file.size))
+  }
+  return attachments
 }
 
-async function keepLocalImage(file:any,index:number):Promise<Attachment>{
- const name=imageName(file,index)
- // #ifdef APP-PLUS
- const sourcePath=String(file?.path||file?.tempFilePath||'')
- if(/^content:\/\//i.test(sourcePath))return copyAndroidImage(sourcePath,name)
- // #endif
- const bytes=await readUploadBytes(file)
- if(bytes.byteLength>12*1024*1024)throw new Error('单张图片不能超过 12MB')
- let localPath=String(file?.path||file?.tempFilePath||'')
- // #ifdef H5
- const extension=name.split('.').pop()?.toLowerCase()
- const mime=extension==='png'?'image/png':extension==='webp'?'image/webp':extension==='gif'?'image/gif':'image/jpeg'
- localPath=`data:${mime};base64,${uni.arrayBufferToBase64(bytes)}`
- // #endif
- // #ifndef H5
- localPath=await new Promise<string>((resolve,reject)=>uni.saveFile({tempFilePath:localPath,success:result=>resolve(result.savedFilePath),fail:()=>reject(new Error('图片保存到本机失败'))}))
- // #endif
- return {id:`local-file-${Date.now()}-${Math.random().toString(16).slice(2)}`,name,size:bytes.byteLength,localPath}
+export async function attachFile(): Promise<Attachment> {
+  const [attachment] = await attachImages(1)
+  if (!attachment) throw new Error('未选择图片')
+  return attachment
 }
 
-export async function attachImages(count=10):Promise<Attachment[]>{
- const selected=await new Promise<any>((resolve,reject)=>uni.chooseImage({count:Math.max(1,Math.min(10,Math.floor(count))),sourceType:['album'],success:resolve,fail:()=>reject(new Error('未选择图片'))}))
- let paths:any[]=[]
- // #ifdef APP-PLUS
- paths=(selected.tempFilePaths||[]).map((path:string,index:number)=>({path,size:selected.tempFiles?.[index]?.size}))
- // #endif
- // #ifndef APP-PLUS
- paths=(selected.tempFiles?.length?selected.tempFiles:(selected.tempFilePaths||[]).map((path:string)=>({path}))) as any[]
- // #endif
- const attachments:Attachment[]=[]
- for(let index=0;index<paths.length;index+=1)attachments.push(await keepLocalImage(paths[index],index))
- return attachments
+function remoteAttachment(file: Attachment) {
+  const session = String(uni.getStorageSync('session') || '')
+  if (!session) throw new ApiError('请先登录账号', 401, 'LOGIN_REQUIRED')
+  const url = apiBase() + '/files/' + encodeURIComponent(file.id)
+  return { session, url, header: { Authorization: 'Bearer ' + session } }
 }
 
-export async function attachFile():Promise<Attachment>{
- const [attachment]=await attachImages(1)
- if(!attachment)throw new Error('未选择图片')
- return attachment
+export async function attachmentBase64(file: Attachment): Promise<string> {
+  // #ifdef WEB
+  if (file.localPath) return uni.arrayBufferToBase64(await webImageBytes(file.localPath))
+  // #endif
+  // #ifndef WEB
+  const path = await availableImage(file)
+  if (path) return readMediaBase64(path)
+  // #endif
+  const { session, url, header } = remoteAttachment(file)
+  const response = await new Promise<UniApp.RequestSuccessCallbackResult>((resolve, reject) => uni.request({
+    url, method: 'GET', responseType: 'arraybuffer', header, success: resolve, fail: () => reject(new Error('图片下载失败')),
+  }))
+  requireSession(session)
+  if (response.statusCode !== 200 || !(response.data instanceof ArrayBuffer)) throw new Error('图片下载失败或无权访问')
+  return uni.arrayBufferToBase64(response.data)
 }
-export async function attachmentBase64(file:Attachment):Promise<string>{
- if(file.localPath)return uni.arrayBufferToBase64(await readUploadBytes({path:file.localPath}))
- const url=(import.meta.env.VITE_API_BASE||'/api')+'/files/'+encodeURIComponent(file.id)
- const response=await new Promise<UniApp.RequestSuccessCallbackResult>((resolve,reject)=>uni.request({url,method:'GET',responseType:'arraybuffer',header:{Authorization:'Bearer '+uni.getStorageSync('session')},success:resolve,fail:()=>reject(new Error('图片下载失败'))}))
- if(response.statusCode!==200||!(response.data instanceof ArrayBuffer))throw new Error('图片下载失败或无权访问')
- return uni.arrayBufferToBase64(response.data)
+
+export async function attachmentPreviewUrl(file: Attachment): Promise<string> {
+  const session = String(uni.getStorageSync('session') || '')
+  // #ifdef WEB
+  if (file.localPath) return file.localPath
+  const { url, header } = remoteAttachment(file)
+  const response = await fetch(url, { headers: header })
+  if (!response.ok) throw new Error('图片加载失败或无权访问')
+  const bytes = await response.arrayBuffer()
+  requireSession(session)
+  return URL.createObjectURL(new Blob([bytes], { type: imageMime(file.name) }))
+  // #endif
+  // #ifndef WEB
+  const path = await availableImage(file)
+  requireSession(session)
+  if (path) return path
+  const remote = remoteAttachment(file)
+  const result = await new Promise<UniApp.DownloadSuccessData>((resolve, reject) => uni.downloadFile({
+    url: remote.url, header: remote.header, success: resolve, fail: () => reject(new Error('图片加载失败')),
+  }))
+  requireSession(session)
+  if (result.statusCode !== 200) throw new Error('图片加载失败或无权访问')
+  return result.tempFilePath
+  // #endif
 }
-export async function attachmentPreviewUrl(file:Attachment):Promise<string>{
- if(file.localPath)return file.localPath
- const url=(import.meta.env.VITE_API_BASE||'/api')+'/files/'+encodeURIComponent(file.id)
- // #ifdef H5
- const response=await fetch(url,{headers:{Authorization:'Bearer '+uni.getStorageSync('session')}})
- if(!response.ok)throw new Error('图片加载失败或无权访问')
- const extension=file.name.split('.').pop()?.toLowerCase()
- const mime=extension==='png'?'image/png':extension==='webp'?'image/webp':extension==='gif'?'image/gif':'image/jpeg'
- return URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:mime}))
- // #endif
- // #ifndef H5
- const result=await new Promise<UniApp.DownloadSuccessData>((resolve,reject)=>uni.downloadFile({url,header:{Authorization:'Bearer '+uni.getStorageSync('session')},success:resolve,fail:()=>reject(new Error('图片加载失败'))}))
- if(result.statusCode!==200)throw new Error('图片加载失败或无权访问')
- return result.tempFilePath
- // #endif
+
+export function releaseAttachmentPreviewUrl(url: string) {
+  // #ifdef WEB
+  if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+  // #endif
 }
-export function releaseAttachmentPreviewUrl(url:string){
- // #ifdef H5
- if(url.startsWith('blob:'))URL.revokeObjectURL(url)
- // #endif
-}
-export async function downloadFile(file:Attachment){
- if(file.localPath){uni.previewImage({urls:[file.localPath]});return}
- const url=(import.meta.env.VITE_API_BASE||'/api')+'/files/'+file.id;
- // #ifdef H5
- const response=await fetch(url,{headers:{Authorization:'Bearer '+uni.getStorageSync('session')}});if(!response.ok)throw new Error('下载失败或无权访问');const blob=await response.blob(),href=URL.createObjectURL(blob),a=document.createElement('a');a.href=href;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
- // #endif
- // #ifndef H5
- const r=await new Promise<UniApp.DownloadSuccessData>((resolve,reject)=>uni.downloadFile({url,header:{Authorization:'Bearer '+uni.getStorageSync('session')},success:resolve,fail:()=>reject(new Error('下载失败'))}));if(r.statusCode!==200)throw new Error('下载失败或无权访问');if(/\.(png|jpe?g|webp|gif)$/i.test(file.name))uni.previewImage({urls:[r.tempFilePath]});else uni.openDocument({filePath:r.tempFilePath,fileType:file.name.split('.').pop() as any,showMenu:true,fail:()=>uni.showToast({title:'该文件格式暂不支持预览',icon:'none'})});
- // #endif
+
+export async function downloadFile(file: Attachment) {
+  // #ifdef WEB
+  if (file.localPath) { uni.previewImage({ urls: [file.localPath] }); return }
+  const { session, url, header } = remoteAttachment(file)
+  const response = await fetch(url, { headers: header })
+  if (!response.ok) throw new Error('下载失败或无权访问')
+  const blob = await response.blob()
+  requireSession(session)
+  const link = document.createElement('a')
+  const href = URL.createObjectURL(blob)
+  link.href = href
+  link.download = file.name
+  try { link.click() } finally { setTimeout(() => URL.revokeObjectURL(href), 60000) }
+  // #endif
+  // #ifndef WEB
+  const filePath = await attachmentPreviewUrl(file)
+  if (file.localPath || /\.(png|jpe?g|webp|gif)$/i.test(file.name)) uni.previewImage({ urls: [filePath] })
+  else uni.openDocument({
+    filePath, fileType: file.name.split('.').pop() as any, showMenu: true,
+    fail: () => uni.showToast({ title: '该文件格式暂不支持预览', icon: 'none' }),
+  })
+  // #endif
 }

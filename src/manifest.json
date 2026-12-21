@@ -2,64 +2,50 @@
   "name": "小记",
   "appid": "__UNI__10E8CA8",
   "description": "备忘录与双人提醒",
-  "versionName": "0.11.3",
-  "versionCode": "39",
-  "vueVersion": "3",
-  "app-plus": {
-    "usingComponents": true,
-    "modules": {
-      "Camera": {
-        "description": "选择相册图片或拍照提问"
-      },
-      "Record": {
-        "description": "按用户操作录制语音并转为可编辑的提问文字"
-      },
-      "Share": {
-        "description": "调用 Android 系统分享面板发送邀请码和公开分享链接"
-      },
-      "Invocation": {
-        "description": "调用 Android 系统文件选择器导入本机 TXT 文件"
-      }
-    },
-    "screenOrientation": [
-      "portrait-primary"
-    ],
+  "versionName": "1.0.0",
+  "versionCode": 40,
+  "uni-app-x": {
+    "vapor": true,
+    "vapor-default-script-lang": "ts",
+    "vapor-render-target": "bytecode",
+    "styleIsolationVersion": "2"
+  },
+  "app": {
+    "defaultAppTheme": "light",
     "distribute": {
       "android": {
         "packagename": "cn.coderf.togethernotes",
-        "enableOAID": false,
+        "minSdkVersion": 23,
+        "targetSdkVersion": 36,
         "abiFilters": [
           "arm64-v8a",
           "armeabi-v7a"
         ],
-        "permissionExternalStorage": {
-          "request": "none"
-        },
-        "permissionPhoneState": {
-          "request": "none"
-        },
         "permissions": [
           "<uses-permission android:name=\"android.permission.INTERNET\"/>",
           "<uses-permission android:name=\"android.permission.CAMERA\"/>",
-          "<uses-permission android:name=\"android.permission.RECORD_AUDIO\"/>"
+          "<uses-permission android:name=\"android.permission.RECORD_AUDIO\"/>",
+          "<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"28\"/>"
         ]
-      },
-      "ios": {
-        "privacyDescription": {
-          "NSCameraUsageDescription": "拍摄照片，用于你主动发送的图片提问。",
-          "NSPhotoLibraryUsageDescription": "选择照片，用于小记附件或图片提问。",
-          "NSMicrophoneUsageDescription": "录制你主动输入的语音，提交转写服务识别成可编辑文字。"
-        }
       },
       "icons": {
         "android": {
-          "ldpi": "src/static/app-icons/app-icon-48.png",
-          "mdpi": "src/static/app-icons/app-icon-48.png",
-          "hdpi": "src/static/app-icons/app-icon-72.png",
-          "xhdpi": "src/static/app-icons/app-icon-96.png",
-          "xxhdpi": "src/static/app-icons/app-icon-144.png",
-          "xxxhdpi": "src/static/app-icons/app-icon-192.png"
+          "hdpi": "static/app-icons/app-icon-72.png",
+          "xhdpi": "static/app-icons/app-icon-96.png",
+          "xxhdpi": "static/app-icons/app-icon-144.png",
+          "xxxhdpi": "static/app-icons/app-icon-192.png"
         }
+      },
+      "modules": {
+        "uni-canvas": {},
+        "uni-fileSystemManager": {},
+        "uni-getNetworkType": {},
+        "uni-media": {},
+        "uni-network": {},
+        "uni-recorder": {},
+        "uni-shareWithSystem": {},
+        "uni-audio": {},
+        "uni-install-wgt": {}
       }
     }
   },
@@ -70,12 +56,24 @@
     },
     "usingComponents": true
   },
-  "h5": {
+  "web": {
     "router": {
       "mode": "hash"
     }
   },
   "uniStatistics": {
     "enable": false
+  },
+  "app-android": {
+    "distribute": {
+      "excludePermissions": [
+        "<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\"/>",
+        "<uses-permission android:name=\"android.permission.READ_PHONE_STATE\"/>",
+        "<uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\"/>",
+        "<uses-permission android:name=\"android.permission.READ_MEDIA_VIDEO\"/>",
+        "<uses-permission android:name=\"android.permission.READ_MEDIA_VISUAL_USER_SELECTED\"/>",
+        "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\"/>"
+      ]
+    }
   }
 }

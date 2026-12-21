@@ -1,13 +1,15 @@
-FROM node:24-alpine AS build
+FROM node:24-bookworm AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN apk add --no-cache zip && npm ci
+RUN npm ci
+COPY scripts/install-hbuilder.mjs ./scripts/
+RUN node scripts/install-hbuilder.mjs
 COPY . .
 ARG VITE_API_BASE=/api
 ENV VITE_API_BASE=${VITE_API_BASE}
 ENV CI=1
 RUN npm run build:h5
-RUN npm run build:app && npm run package:app-update
+
 
 FROM node:24-alpine AS runtime
 WORKDIR /app

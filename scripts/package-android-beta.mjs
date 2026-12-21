@@ -1,103 +1,77 @@
-import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, parse, resolve, sep } from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
+import { access, constants, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { basename, dirname, resolve, sep } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { X509Certificate } from 'node:crypto'
+import AdmZip from 'adm-zip'
+import { readAppTarget, verifyAppBuild } from './verify-app-build.mjs'
 
-const projectPath = resolve('.')
+const projectPath = resolve(process.env.VAPOR_PROJECT_DIR || 'dist/vapor/project')
 const privateDirectory = resolve('.private/android')
-const secrets = JSON.parse(await readFile(resolve(privateDirectory, 'app-release-secrets.local.json'), 'utf8'))
-const minimumHBuilderXVersion = [4, 81]
-const appId = '__UNI__10E8CA8'
-
-function versionParts(version) {
-  return String(version || '').split('.').map(part => Number.parseInt(part, 10) || 0)
-}
-
-function compareVersions(left, right) {
-  const length = Math.max(left.length, right.length)
-  for (let index = 0; index < length; index += 1) {
-    const difference = (left[index] || 0) - (right[index] || 0)
-    if (difference) return difference
-  }
-  return 0
-}
-
-async function inspectHBuilderX(directory) {
-  try {
-    const about = JSON.parse(await readFile(resolve(directory, 'plugins/about/package.json'), 'utf8'))
-    await access(resolve(directory, 'HBuilderX.exe'))
-    await access(resolve(directory, 'cli.exe'))
-    const packagingFiles = [
-      'plugins/amazon-corretto/bin/java.exe',
-      'plugins/app-safe-pack/apktool.jar',
-      'plugins/app-safe-pack/apksigner.jar',
-      'plugins/app-safe-pack/zipalign/zipalign.exe',
-      'plugins/uniapp-cli-vite/package.json',
-      'plugins/uniapp-uts-v1/package.json',
-    ]
-    let packagingReady = true
-    try { await Promise.all(packagingFiles.map(path => access(resolve(directory, path)))) }
-    catch { packagingReady = false }
-    return { directory, version: String(about.version || ''), parts: versionParts(about.version), packagingReady }
-  } catch {
-    return null
-  }
-}
-
-async function resolveHBuilderX() {
-  const explicit = process.env.HBUILDERX_HOME?.trim()
-  const candidates = new Set(explicit ? [resolve(explicit)] : [])
-  if (!explicit) {
-    const roots = new Set([parse(projectPath).root, `${process.env.SystemDrive || 'C:'}\\`])
-    for (const root of roots) {
-      try {
-        for (const entry of await readdir(root, { withFileTypes: true })) {
-          if (entry.isDirectory() && /^HBuilderX(?:\.|$)/i.test(entry.name)) candidates.add(resolve(root, entry.name, 'HBuilderX'))
-        }
-      } catch {}
-    }
-  }
-  const inspected = (await Promise.all([...candidates].map(inspectHBuilderX))).filter(Boolean)
-  inspected.sort((left, right) => compareVersions(right.parts, left.parts))
-  const selected = explicit ? inspected[0] : inspected.find(candidate => candidate.packagingReady)
-  if (!selected) throw new Error('没有找到已安装 App 开发插件的 HBuilderX。请安装新版 HBuilderX 的 App 开发插件，或通过 HBUILDERX_HOME 指定其 HBuilderX 目录')
-  if (compareVersions(selected.parts, minimumHBuilderXVersion) < 0) {
-    throw new Error(`HBuilderX ${selected.version} 过旧；桌面卡片和本地提醒插件要求 4.81 以上，请升级后再打包`)
-  }
-  if (!selected.packagingReady) throw new Error(`HBuilderX ${selected.version} 尚未安装完整的 App 开发插件，请安装后再打包`)
-  console.log(`使用 HBuilderX ${selected.version}：${selected.directory}`)
-  return selected.directory
-}
-
-const hbuilderxDirectory = await resolveHBuilderX()
-const cliPath = resolve(hbuilderxDirectory, 'cli.exe')
-const appPath = resolve(hbuilderxDirectory, 'HBuilderX.exe')
-const javaPath = resolve(process.env.JAVA_64_HOME || hbuilderxDirectory, process.env.JAVA_64_HOME ? 'bin/java.exe' : 'plugins/amazon-corretto/bin/java.exe')
-const configPath = resolve(privateDirectory, 'hbuilderx-pack.local.json')
-const apktoolPath = resolve(hbuilderxDirectory, 'plugins/app-safe-pack/apktool.jar')
-const apksignerPath = resolve(hbuilderxDirectory, 'plugins/app-safe-pack/apksigner.jar')
-const zipalignPath = resolve(hbuilderxDirectory, 'plugins/app-safe-pack/zipalign/zipalign.exe')
+const releaseDirectory = resolve(projectPath, 'unpackage/release')
 const apkDirectory = resolve('dist/release/apk')
-const appVersion = JSON.parse(await readFile(resolve('package.json'), 'utf8')).version
+const home = resolve(process.env.HBUILDERX_HOME || (existsSync('.toolchain/HBuilderX/plugins/app-safe-pack/apksigner.jar') ? '.toolchain/HBuilderX' : '../hx/HBuilderX'))
+const cliPath = resolve(home, 'cli.exe')
+const javaPath = resolve(process.env.JAVA_64_HOME || resolve(home, 'plugins/amazon-corretto'), 'bin/java.exe')
+const keytoolPath = process.env.KEYTOOL_PATH || resolve(dirname(javaPath), 'keytool.exe')
+const apktoolPath = process.env.APKTOOL_JAR || resolve(home, 'plugins/app-safe-pack/apktool.jar')
+const apksignerPath = process.env.APKSIGNER_JAR || resolve(home, 'plugins/app-safe-pack/apksigner.jar')
+const zipalignPath = process.env.ZIPALIGN_PATH || resolve(home, 'plugins/app-safe-pack/zipalign/zipalign.exe')
 const apktoolJavaHeap = process.env.APKTOOL_JAVA_HEAP || '4096m'
 
-await access(cliPath)
-await access(appPath)
-await access(javaPath)
-await access(secrets.keystorePath)
-await access(apktoolPath)
-await access(apksignerPath)
-await access(zipalignPath)
-await mkdir(privateDirectory, { recursive: true })
-
 function runChecked(command, args, options = {}) {
-  const result = spawnSync(command, args, { encoding: 'utf8', windowsHide: true, ...options })
-  if (result.status !== 0) throw new Error(`${basename(command)} 执行失败：${result.stderr || result.stdout}`)
-  return `${result.stdout || ''}${result.stderr || ''}`
+  const result = spawnSync(command, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024, ...options })
+  // Do not log raw CLI output. Pack logs may contain signing data and download links.
+  if (result.error || result.status !== 0) throw new Error(`${basename(command)} ${args[0]} 执行失败（${result.error?.code || result.status}）`)
+  return `${result.stdout || ''}\n${result.stderr || ''}`
 }
 
-async function verifyNativeCapabilities(decodedDirectory) {
+function digest(value) {
+  return String(value || '').replace(/:/g, '').toLowerCase()
+}
+
+export function verifyReleaseSignature(report, fingerprint) {
+  const signers = [...report.matchAll(/^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-f:]+)/gim)]
+  if (!/^[a-f0-9]{64}$/.test(digest(fingerprint)) || signers.length !== 1 || digest(signers[0][1]) !== digest(fingerprint)) {
+    throw new Error('APK 签名与原发布证书不一致，无法覆盖安装')
+  }
+}
+
+export function verifyAndroidIdentity(manifest, apktool, target) {
+  // Apktool moves Android version attributes to apktool.yml in some releases.
+  const name = manifest.match(/<manifest\b[^>]*\bpackage="([^"]+)"/)?.[1]
+  const versionName = manifest.match(/android:versionName="([^"]+)"/)?.[1] || apktool.match(/^\s*versionName:\s*['"]?([^'"\s]+)/m)?.[1]
+  const versionCode = manifest.match(/android:versionCode="([^"]+)"/)?.[1] || apktool.match(/^\s*versionCode:\s*['"]?(\d+)/m)?.[1]
+  const appIdTag = manifest.match(/<meta-data\b[^>]*\bandroid:name="DCLOUD_UNI_APPID"[^>]*>/)?.[0]
+  const appId = appIdTag?.match(/android:value="([^"]+)"/)?.[1]
+  if (appId !== target.appId) throw new Error('Android 清单中的 DCloud AppID 与运行资源不一致')
+  if (name !== target.packageName) throw new Error('APK 包名与原应用不一致')
+  if (versionName !== target.version || versionCode !== String(target.versionCode)) throw new Error('APK Android 版本与应用版本不一致')
+}
+
+export function verifyVaporApk(apk, target) {
+  const entries = apk.getEntries().filter(entry => !entry.isDirectory && entry.header.size > 0)
+  const names = new Set(entries.map(entry => entry.entryName))
+  const root = `assets/apps/${target.appId}/www/`
+  if (!names.has(root + 'app-service.js') || !names.has(root + 'app-config.js')
+      || !entries.some(entry => entry.entryName.startsWith(root + 'bytes/') && entry.entryName.endsWith('.bytes'))) {
+    throw new Error('APK 缺少 Vapor 启动资源或字节码')
+  }
+  const abis = new Set(entries.map(entry => entry.entryName.match(/^lib\/([^/]+)\/.+\.so$/)?.[1]).filter(Boolean))
+  if (abis.size !== target.abis.length || !target.abis.every(abi => abis.has(abi) && names.has(`lib/${abi}/libmgba_libretro.so`))) {
+    throw new Error('APK ABI 或 mGBA 核心与目标配置不一致')
+  }
+  const manifest = apk.readFile(root + 'manifest.json')
+  if (!manifest) throw new Error('APK 缺少小记运行清单')
+  const compiled = JSON.parse(manifest.toString('utf8'))
+  verifyAppBuild(compiled, target)
+  return compiled
+}
+
+async function verifyNativeCapabilities(decodedDirectory, target) {
   const androidManifestPath = resolve(decodedDirectory, 'AndroidManifest.xml')
   const androidManifest = await readFile(androidManifestPath, 'utf8')
+  verifyAndroidIdentity(androidManifest, await readFile(resolve(decodedDirectory, 'apktool.yml'), 'utf8'), target)
   const expectedManifestEntries = [
     'uts.sdk.modules.togetherHomeWidget.TogetherNoteWidgetProvider',
     'android.appwidget.action.APPWIDGET_UPDATE',
@@ -145,11 +119,6 @@ async function verifyNativeCapabilities(decodedDirectory) {
   }
   if (!reconfigurable) throw new Error('APK 缺少 Android 12+ 桌面小工具重新配置声明')
   if (!thirtyMinuteQuoteRefresh) throw new Error('APK 桌面小工具缺少 30 分钟句读刷新配置')
-  const nativeLibraries = [
-    'lib/arm64-v8a/libmgba_libretro.so',
-    'lib/armeabi-v7a/libmgba_libretro.so',
-  ]
-  for (const path of nativeLibraries) await access(resolve(decodedDirectory, path))
   const dexDirectories = (await readdir(decodedDirectory, { withFileTypes: true }))
     .filter(entry => entry.isDirectory() && /^smali(?:_|$)/.test(entry.name))
     .map(entry => resolve(decodedDirectory, entry.name))
@@ -164,23 +133,12 @@ async function verifyNativeCapabilities(decodedDirectory) {
   console.log('已验证 APK 包含桌面小工具、本地提醒、原生操作/存档管理及 ARM64/ARMv7 mGBA 核心。')
 }
 
-async function latestRawApk() {
-  const entries = await readdir(apkDirectory)
-  const candidates = await Promise.all(entries.filter(name => new RegExp(`^${appId}__\\d+\\.apk$`).test(name)).map(async name => {
-    const path = resolve(apkDirectory, name)
-    return { path, modifiedAt: (await stat(path)).mtimeMs }
-  }))
-  candidates.sort((left, right) => right.modifiedAt - left.modifiedAt)
-  if (!candidates[0]) throw new Error('HBuilderX 显示打包成功，但没有找到新生成的 APK')
-  return candidates[0].path
-}
-
 function extractCloudDownloadUrl(text) {
   const compact = text.replace(/\x1B\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\s+/g, '')
   return compact.match(/https:\/\/app\.liuyingyong\.cn\/build\/download\/[0-9a-f-]{36}/i)?.[0] || ''
 }
 
-async function downloadCloudApk(downloadUrl) {
+async function downloadCloudApk(downloadUrl, workDirectory) {
   const url = new URL(downloadUrl)
   if (url.protocol !== 'https:' || url.hostname !== 'app.liuyingyong.cn' || !/^\/build\/download\/[0-9a-f-]{36}$/i.test(url.pathname)) {
     throw new Error('云打包下载地址不可信')
@@ -189,127 +147,173 @@ async function downloadCloudApk(downloadUrl) {
   if (!response.ok) throw new Error(`云打包 APK 下载失败：HTTP ${response.status}`)
   const bytes = new Uint8Array(await response.arrayBuffer())
   if (bytes.length < 1_000_000 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('云打包下载内容不是有效 APK')
-  const rawApk = resolve(apkDirectory, `${appId}__${Date.now()}.apk`)
+  const rawApk = resolve(workDirectory, 'cloud.apk')
   await writeFile(rawApk, bytes)
-  console.log(`已下载云打包 APK：${rawApk}`)
   return rawApk
 }
 
-async function sanitizeAndSignApk() {
-  await mkdir(apkDirectory, { recursive: true })
-  const rawApk = await latestRawApk()
-  const workDirectory = await mkdtemp(resolve(privateDirectory, 'apk-sanitize-'))
-  if (!workDirectory.startsWith(privateDirectory + sep)) throw new Error('APK 脱敏目录不在预期的私有目录中')
-  const workRawApk = resolve(workDirectory, 'raw.apk')
-  const decodedDirectory = resolve(workDirectory, 'decoded')
-  const rebuiltApk = resolve(workDirectory, 'rebuilt.apk')
-  const alignedApk = resolve(workDirectory, 'aligned.apk')
-  const signedApk = resolve(workDirectory, 'signed.apk')
-  const safeApk = resolve(apkDirectory, `together-notes-${appVersion}-beta.apk`)
-  try {
-    await rename(rawApk, workRawApk)
-    runChecked(javaPath, ['-jar', apktoolPath, 'd', '-f', workRawApk, '-o', decodedDirectory])
-    const runtimeManifestPath = resolve(decodedDirectory, `assets/apps/${appId}/www/manifest.json`)
-    await verifyNativeCapabilities(decodedDirectory)
-    const runtimeManifest = JSON.parse(await readFile(runtimeManifestPath, 'utf8'))
-    const androidDistribution = runtimeManifest?.plus?.distribute?.google
-    if (androidDistribution && typeof androidDistribution === 'object') {
-      for (const key of ['aliasname', 'password', 'storepwd', 'keypwd', 'keystore']) delete androidDistribution[key]
+async function snapshotApks() {
+  const snapshot = new Map()
+  let entries
+  try { entries = await readdir(releaseDirectory, { withFileTypes: true }) }
+  catch (error) { if (error.code === 'ENOENT') return snapshot; throw error }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.apk')) continue
+    const file = resolve(releaseDirectory, entry.name)
+    const info = await stat(file)
+    snapshot.set(file, `${info.size}-${info.mtimeMs}`)
+  }
+  return snapshot
+}
+
+async function cloudPack(target, secrets, workDirectory) {
+  const supplied = process.env.ANDROID_CLOUD_APK_PATH?.trim()
+  if (supplied) return resolve(supplied)
+  const url = process.env.ANDROID_CLOUD_APK_URL?.trim()
+  if (url) return downloadCloudApk(url, workDirectory)
+  const about = JSON.parse(await readFile(resolve(home, 'plugins/about/package.json'), 'utf8'))
+  if (about.version?.split('.').slice(0, 2).join('.') !== target.nativeRuntimeVersion) {
+    throw new Error('HBuilderX 版本与 app-update.json 的原生 SDK 不一致')
+  }
+  await access(resolve(home, 'plugins/uniapp-cli-vite/package.json'))
+  await access(resolve(home, 'plugins/uniapp-uts-v1/package.json'))
+  const info = spawnSync(cliPath, ['user', 'info'], { encoding: 'utf8', windowsHide: true })
+  if (info.status !== 0 || /未检测到已打开|not running/i.test(info.stdout + info.stderr)) {
+    runChecked(cliPath, ['open'])
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await new Promise(ready => setTimeout(ready, 1000))
+      const current = spawnSync(cliPath, ['user', 'info'], { encoding: 'utf8', windowsHide: true })
+      if (current.status === 0 && !/未检测到已打开|not running/i.test(current.stdout + current.stderr)) break
+      if (attempt === 19) throw new Error('HBuilderX 启动超时，请打开并登录后重试')
     }
-    const sanitized = JSON.stringify(runtimeManifest)
-    if (/"(?:password|storepwd|keypwd|keystore)"\s*:/.test(sanitized)) throw new Error('APK 运行清单仍包含签名敏感字段')
-    await writeFile(runtimeManifestPath, sanitized)
-    runChecked(javaPath, [`-Xmx${apktoolJavaHeap}`, '-jar', apktoolPath, 'b', decodedDirectory, '-o', rebuiltApk])
-    runChecked(zipalignPath, ['-f', '-p', '4', rebuiltApk, alignedApk])
-    runChecked(javaPath, ['-jar', apksignerPath, 'sign', '--ks', secrets.keystorePath, '--ks-key-alias', secrets.alias, '--ks-pass', 'env:TOGETHER_STORE_PASS', '--key-pass', 'env:TOGETHER_KEY_PASS', '--out', signedApk, alignedApk], {
-      env: { ...process.env, TOGETHER_STORE_PASS: secrets.storePassword, TOGETHER_KEY_PASS: secrets.keyPassword },
-    })
-    runChecked(javaPath, ['-jar', apksignerPath, 'verify', '--verbose', '--print-certs', signedApk])
-    await rm(safeApk, { force: true })
-    await rename(signedApk, safeApk)
-    for (const name of await readdir(apkDirectory)) {
-      const path = resolve(apkDirectory, name)
-      if (path !== safeApk && path.startsWith(apkDirectory + sep) && name.toLowerCase().endsWith('.apk')) await rm(path, { force: true })
-    }
-    console.log(`已移除 APK 内的签名配置字段并重新签名：${safeApk}`)
-    return safeApk
-  } finally {
-    await rm(workDirectory, { recursive: true, force: true })
+  }
+  const open = spawnSync(cliPath, ['project', 'open', '--path', projectPath], { encoding: 'utf8', windowsHide: true })
+  if (open.status !== 0 && !/已经存在|已导入|导入成功/.test(open.stdout + open.stderr)) throw new Error('HBuilderX 导入项目失败')
+  const configPath = resolve(workDirectory, 'hbuilderx-pack.local.json')
+  await writeFile(configPath, JSON.stringify({
+    project: projectPath, platform: 'android', iscustom: false, safemode: false,
+    sourceMap: false, isconfusion: false, splashads: false, rpads: false, unimpads: false,
+    android: {
+      packagename: target.packageName, androidpacktype: '0', certalias: secrets.alias,
+      certfile: secrets.keystorePath, certpassword: secrets.keyPassword, storepassword: secrets.storePassword, channels: '',
+    },
+  }), { mode: 0o600 })
+  const before = await snapshotApks()
+  console.log('正在使用原证书申请 Android Vapor 云打包')
+  const output = runChecked(cliPath, ['pack', '--config', configPath], { cwd: projectPath })
+  if (/\[Error\]|user not login|未检测到已打开|文件不存在|尚未开通|打包失败|packaging failed|提交失败/i.test(output)) {
+    throw new Error('Android 云打包失败，请检查 HBuilderX 发行控制台')
+  }
+  const link = extractCloudDownloadUrl(output)
+  if (link) return downloadCloudApk(link, workDirectory)
+  const changed = [...await snapshotApks()].filter(([file, value]) => before.get(file) !== value)
+  if (changed.length !== 1) throw new Error('未找到唯一的新 APK。请用 ANDROID_CLOUD_APK_PATH 指定本次打包文件')
+  return changed[0][0]
+}
+
+export function assertUnsignedInput(status, report, bytes) {
+  // Treat verifier errors, damaged signatures and already-signed APKs as failures.
+  const missingSignature = /^ERROR: (Missing META-INF\/MANIFEST\.MF|No JAR signatures)\s*$/im
+  if (status !== 1 || !/DOES NOT VERIFY/i.test(report) || !missingSignature.test(report)
+      || bytes.includes('APK Sig Block 42')
+      || new AdmZip(bytes).getEntries().some(entry => /^META-INF\/(?:SIG-|[^/]+\.(?:SF|RSA|DSA|EC)$)/i.test(entry.entryName))) {
+    throw new Error('本地输入已签名或无法确认为未签名 APK，已拒绝重新签名')
   }
 }
 
-const suppliedCloudApkUrl = process.env.ANDROID_CLOUD_APK_URL?.trim()
-if (suppliedCloudApkUrl) {
-  await downloadCloudApk(suppliedCloudApkUrl)
-  await sanitizeAndSignApk()
-  process.exit(0)
-}
-
-await writeFile(configPath, `${JSON.stringify({
-  project: projectPath,
-  platform: 'android',
-  iscustom: false,
-  safemode: false,
-  sourceMap: false,
-  isconfusion: false,
-  splashads: false,
-  rpads: false,
-  unimpads: false,
-  android: {
-    packagename: secrets.packageName,
-    androidpacktype: '0',
-    certalias: secrets.alias,
-    certfile: secrets.keystorePath,
-    certpassword: secrets.keyPassword,
-    storepassword: secrets.storePassword,
-    channels: '',
-  },
-}, null, 2)}\n`, { mode: 0o600 })
-
-const info = spawnSync(cliPath, ['user', 'info'], { encoding: 'utf8', windowsHide: true })
-if (info.status !== 0 || /未检测到已打开|not running/i.test(`${info.stdout}\n${info.stderr}`)) {
-  const opened = spawnSync(cliPath, ['open'], { encoding: 'utf8', windowsHide: true })
-  if (opened.status !== 0) {
-    const child = spawn(appPath, [], { detached: true, stdio: 'ignore', windowsHide: true })
-    child.unref()
-  }
-  let ready = false
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    await new Promise(resolveWait => setTimeout(resolveWait, 1000))
-    const current = spawnSync(cliPath, ['user', 'info'], { encoding: 'utf8', windowsHide: true })
-    if (current.status === 0 && !/未检测到已打开|not running/i.test(`${current.stdout}\n${current.stderr}`)) { ready = true; break }
-  }
-  if (!ready) throw new Error('HBuilderX 启动超时，请打开并登录后重试')
-}
-
-const open = spawnSync(cliPath, ['project', 'open', '--path', projectPath], { encoding: 'utf8', windowsHide: true })
-if (open.status !== 0 && !/已经存在|已导入|导入成功/.test(`${open.stdout}\n${open.stderr}`)) {
-  throw new Error(`HBuilderX 导入项目失败：${open.stderr || open.stdout}`)
-}
-
-console.log('正在请求 Android 传统云打包，以确保新增 UTS 原生插件被重新编译；配置内容和密码不会输出。')
-const pack = spawn(cliPath, ['pack', '--config', configPath], {
-  cwd: projectPath,
-  stdio: ['ignore', 'pipe', 'pipe'],
-  windowsHide: true,
-})
-let output = ''
-for (const stream of [pack.stdout, pack.stderr]) stream.on('data', chunk => {
-  const text = chunk.toString()
-  output += text
-  process.stdout.write(text)
-})
-pack.on('exit', code => {
-  const rejected = /\[Error\]|user not login|未检测到已打开|文件不存在|尚未开通|打包失败|packaging failed|提交失败/i.test(output)
-  if (code !== 0 || rejected) {
-    process.exitCode = 1
-    return
-  }
-  const cloudDownloadUrl = extractCloudDownloadUrl(output)
-  const prepareApk = cloudDownloadUrl ? downloadCloudApk(cloudDownloadUrl) : Promise.resolve()
-  prepareApk.then(() => sanitizeAndSignApk()).then(() => { process.exitCode = 0 }).catch(error => {
-    console.error(`APK 脱敏或重新签名失败：${error instanceof Error ? error.message : String(error)}`)
-    process.exitCode = 1
+async function loadUnsignedInput(path, work, target) {
+  // Use one private snapshot for every check and for signing.
+  const raw = resolve(work, 'unsigned.apk')
+  await copyFile(resolve(path), raw, constants.COPYFILE_EXCL)
+  const result = spawnSync(javaPath, ['-jar', apksignerPath, 'verify', '--verbose', '--print-certs', raw], {
+    encoding: 'utf8', windowsHide: true,
   })
-})
-pack.on('error', error => { throw error })
+  const bytes = await readFile(raw)
+  assertUnsignedInput(result.status, result.stdout + '\n' + result.stderr, bytes)
+  const apk = new AdmZip(bytes)
+  const runtime = verifyVaporApk(apk, target)
+  const manifest = apk.readFile('AndroidManifest.xml')
+  if (!manifest?.length) throw new Error('未签名 APK 缺少 AndroidManifest.xml')
+  return { raw, runtime, manifest }
+}
+
+function verifySignedApk(path, target, secrets) {
+  const report = runChecked(javaPath, ['-jar', apksignerPath, 'verify', '--verbose', '--print-certs', path])
+  verifyReleaseSignature(report, secrets.certificateSha256)
+  return verifyVaporApk(new AdmZip(path), target)
+}
+
+const sensitive = /^(aliasname|password|storepwd|keypwd|keystore|certalias|certfile|certpassword|storepassword|keypassword|keystorepath)$/i
+
+async function packageAndroid() {
+  const localPath = process.env.ANDROID_UNSIGNED_APK_PATH?.trim()
+  if (localPath !== undefined && (!localPath || process.env.ANDROID_CLOUD_APK_PATH || process.env.ANDROID_CLOUD_APK_URL)) {
+    throw new Error('ANDROID_UNSIGNED_APK_PATH 需单独指定未签名 APK 路径')
+  }
+  const target = await readAppTarget()
+  const secrets = JSON.parse(await readFile(resolve(privateDirectory, 'app-release-secrets.local.json'), 'utf8'))
+  const source = JSON.parse(await readFile('src/manifest.json', 'utf8'))
+  const project = JSON.parse(await readFile(resolve(projectPath, 'manifest.json'), 'utf8'))
+  if (JSON.stringify(source) !== JSON.stringify(project) || !project['uni-app-x']?.vapor) throw new Error('Vapor 工程未同步，请重新生成')
+  const android = project.app?.distribute?.android
+  if (target.appId !== '__UNI__10E8CA8' || android?.packagename !== 'cn.coderf.togethernotes' || android.packagename !== secrets.packageName) {
+    throw new Error('AppID 或包名不属于原小记应用')
+  }
+  target.packageName = android.packagename
+  target.abis = android.abiFilters
+  if (!target.abis?.length || !target.abis.includes('arm64-v8a')) throw new Error('缺少 ARM64 目标 ABI')
+  await Promise.all([javaPath, keytoolPath, apktoolPath, apksignerPath, secrets.keystorePath].map(path => access(path)))
+  const cert = runChecked(keytoolPath, ['-exportcert', '-rfc', '-alias', secrets.alias, '-keystore', secrets.keystorePath,
+    '-storepass:env', 'TOGETHER_STORE_PASS'], { env: { ...process.env, TOGETHER_STORE_PASS: secrets.storePassword } })
+  if (digest(new X509Certificate(cert).fingerprint256) !== digest(secrets.certificateSha256)) throw new Error('本地签名证书指纹不匹配')
+
+  const work = await mkdtemp(resolve(privateDirectory, 'apk-verify-'))
+  if (!work.startsWith(privateDirectory + sep)) throw new Error('APK 校验临时目录非法')
+  try {
+    const local = localPath ? await loadUnsignedInput(localPath, work, target) : null
+    const raw = local?.raw ?? await cloudPack(target, secrets, work)
+    const runtime = local?.runtime ?? verifySignedApk(raw, target, secrets)
+    const decoded = resolve(work, 'decoded')
+    runChecked(javaPath, [`-Xmx${apktoolJavaHeap}`, '-jar', apktoolPath, 'd', '-p', resolve(work, 'framework'), raw, '-o', decoded])
+    await verifyNativeCapabilities(decoded, target)
+    const clean = JSON.stringify(runtime, (key, value) => sensitive.test(key) ? undefined : value)
+    if ([secrets.storePassword, secrets.keyPassword, secrets.keystorePath].some(value => value && clean.includes(JSON.stringify(value)))) {
+      throw new Error('APK 清单包含签名资料，拒绝导出')
+    }
+    let verified = raw
+    let input = raw
+    if (clean !== JSON.stringify(runtime)) {
+      if (local) throw new Error('未签名 APK 的运行清单不应包含任何签名配置')
+      await writeFile(resolve(decoded, `assets/apps/${target.appId}/www/manifest.json`), clean)
+      input = resolve(work, 'rebuilt.apk')
+      runChecked(javaPath, [`-Xmx${apktoolJavaHeap}`, '-jar', apktoolPath, 'b', '-p', resolve(work, 'framework'), decoded, '-o', input])
+    }
+    if (local || input !== raw) {
+      // Preserve Gradle's library alignment when the APK is already aligned.
+      const check = spawnSync(zipalignPath, ['-c', '-p', '4', input], { windowsHide: true })
+      if (check.status !== 0) {
+        const aligned = resolve(work, 'aligned.apk')
+        runChecked(zipalignPath, ['-f', '-p', '4', input, aligned])
+        input = aligned
+      }
+      verified = resolve(work, 'signed.apk')
+      runChecked(javaPath, ['-jar', apksignerPath, 'sign', '--ks', secrets.keystorePath, '--ks-key-alias', secrets.alias,
+        '--ks-pass', 'env:TOGETHER_STORE_PASS', '--key-pass', 'env:TOGETHER_KEY_PASS', '--out', verified, input], {
+        env: { ...process.env, TOGETHER_STORE_PASS: secrets.storePassword, TOGETHER_KEY_PASS: secrets.keyPassword },
+      })
+      if (JSON.stringify(verifySignedApk(verified, target, secrets)) !== clean) throw new Error('签名后的运行清单异常')
+      runChecked(zipalignPath, ['-c', '-p', '4', verified])
+      if (local && !local.manifest.equals(new AdmZip(verified).readFile('AndroidManifest.xml'))) {
+        throw new Error('签名后的 Android 清单发生变化')
+      }
+    }
+    await mkdir(apkDirectory, { recursive: true })
+    const output = resolve(apkDirectory, `together-notes-${target.version}-beta.apk`)
+    await copyFile(verified, output, constants.COPYFILE_EXCL)
+    console.log(`已验证原签名、应用版本、Vapor 字节码、Android ABI 和原生插件：${output}`)
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+}
+
+if (import.meta.main) await packageAndroid()

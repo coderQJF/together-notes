@@ -1,16 +1,22 @@
 {
   "pages": [
+    // #ifdef APP-ANDROID
+    {
+      "path": "pages/privacy/privacy",
+      "style": { "navigationStyle": "custom", "disableScroll": true }
+    },
+    // #endif
     {
       "path": "pages/index/index",
       "style": { "navigationStyle": "custom", "enablePullDownRefresh": false }
     },
     {
       "path": "pages/ai-chat/ai-chat",
-      "style": { "navigationStyle": "custom", "navigationBarTitleText": "AI 对话", "disableScroll": true, "app-plus": { "softinputMode": "adjustResize" } }
+      "style": { "navigationStyle": "custom", "navigationBarTitleText": "AI 对话", "disableScroll": true }
     },
     {
       "path": "pages/water/water",
-      "style": { "navigationStyle": "custom", "navigationBarTitleText": "饮水记录" }
+      "style": { "navigationStyle": "custom", "navigationBarTitleText": "饮水记录", "disableScroll": true }
     },
     {
       "path": "pages/water-share/water-share",
@@ -40,14 +46,14 @@
       "path": "pages/news-detail/news-detail",
       "style": { "navigationStyle": "custom", "navigationBarTitleText": "新闻详情" }
     },
-    // #ifdef APP-PLUS
+    // #ifdef APP-ANDROID
     {
       "path": "pages/library/library",
       "style": { "navigationStyle": "custom", "navigationBarTitleText": "阅读" }
     },
     {
       "path": "pages/reader/reader",
-      "style": { "navigationStyle": "custom", "navigationBarTitleText": "小说阅读", "disableScroll": true, "app-plus": { "bounce": "none" } }
+      "style": { "navigationStyle": "custom", "navigationBarTitleText": "小说阅读", "disableScroll": true }
     },
     {
       "path": "pages/games/games",
@@ -59,7 +65,7 @@
     },
     {
       "path": "pages/game-player/game-player",
-      "style": { "navigationBarTitleText": "游戏", "backgroundColor": "#111111" }
+      "style": { "navigationBarTitleText": "游戏", "disableScroll": true, "backgroundColor": "#111111" }
     },
     // #endif
     {

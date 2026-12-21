@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import WebSocket from 'ws'
 import { createApp } from '../server/index.mjs'
@@ -8,19 +8,11 @@ import { parseNovelChapters, NOVEL_PARSER_VERSION } from '../server/novel-chapte
 // Reader routes are App-only. Expose them only in this isolated browser build.
 const output = resolve('artifacts/reader-audit')
 await mkdir(output, { recursive: true })
-const root = await mkdtemp(join(output, 'run-'))
-await Promise.all(['index.html', 'vite.config.ts', 'package.json'].map(file => cp(resolve(file), join(root, file))))
-const input = join(root, 'src')
-await cp(resolve('src'), input, { recursive: true, filter: path => !path.includes('emulatorjs') })
-await mkdir(join(root, 'server'))
-await cp(resolve('server/novel-chapters.mjs'), join(root, 'server/novel-chapters.mjs'))
-const pageConfig = await readFile(join(input, 'pages.json'), 'utf8')
-await writeFile(join(input, 'pages.json'), pageConfig.replace('// #ifdef APP-PLUS', '// #ifdef H5'))
-const publicDir = process.env.QA_READER_PUBLIC_DIR || join(root, 'h5')
+const publicDir = process.env.QA_READER_PUBLIC_DIR || resolve('dist/qa/reader')
 if (!process.env.QA_READER_PUBLIC_DIR) await new Promise((done, reject) => {
-  const build = spawn(process.execPath, [resolve('node_modules/@dcloudio/vite-plugin-uni/bin/uni.js'), 'build'], {
-    windowsHide: true, stdio: 'inherit', cwd: root,
-    env: { ...process.env, VITE_ROOT_DIR: root, UNI_INPUT_DIR: input, UNI_OUTPUT_DIR: publicDir, VITE_API_BASE: '/api' },
+  const build = spawn(process.execPath, [resolve('scripts/vapor.mjs'), 'build', 'h5'], {
+    windowsHide: true, stdio: 'inherit',
+    env: { ...process.env, NOTES_QA_BUILD: '1', NOTES_QA_READER: '1', VITE_QA_READER_SAMPLE: '1', VITE_API_BASE: '/api' },
   })
   build.on('error', reject)
   build.on('exit', code => code === 0 ? done() : reject(new Error(`Reader QA build failed: ${code}`)))

@@ -10,3 +10,6 @@ deploy/.env
 *.log
 *.zip
 .private
+
+.toolchain
+artifacts

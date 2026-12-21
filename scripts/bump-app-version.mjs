@@ -22,7 +22,7 @@ lock.version = version
 if (lock.packages?.['']) lock.packages[''].version = version
 manifest.versionName = version
 if (mode === 'native') {
-  manifest.versionCode = String(Math.max(1, Number(manifest.versionCode) + 1))
+  manifest.versionCode = Math.max(1, Number(manifest.versionCode) + 1)
   update.nativeMinVersion = version
 }
 

@@ -1,0 +1,275 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { useCanvas2D } from './canvas2d'
+import { drawInkDot, drawInkSegment, inkPoint, projectInk, repaintInk, type InkPoint, type InkTouch } from '../services/handwriting'
+
+const props = defineProps<{ saving: boolean }>()
+const emit = defineEmits<{ close: []; save: [image: string] }>()
+const canvasId = 'note-handwriting-pad'
+const compact = ref(true)
+const sheetStyle = ref<Record<string, string>>({})
+const strokes: InkPoint[][] = []
+let drawing: InkPoint[] | null = null
+let activeTouch: number | null = null
+
+function syncInsets() {
+  const info = uni.getWindowInfo()
+  compact.value = info.windowWidth <= 430 || info.windowHeight < 570
+  let top = Math.max(0, Number(info.statusBarHeight) || 0, info.safeAreaInsets?.top || 0)
+  // #ifdef MP-WEIXIN
+  top = Math.max(top, uni.getMenuButtonBoundingClientRect().bottom || 0)
+  // #endif
+  const bottom = info.safeAreaInsets?.bottom || 0
+  const height = Math.min(520, Math.max(340, Math.round(info.windowHeight * 0.54)), info.windowHeight - top - bottom - 200)
+  sheetStyle.value = compact.value
+    ? { paddingTop: top + 16 + 'px', paddingBottom: bottom + 16 + 'px' }
+    : { height: height + 164 + 'px', marginBottom: bottom + 18 + 'px' }
+}
+
+const { surface, failed, refresh } = useCanvas2D(canvasId, syncInsets)
+watch(surface, board => {
+  finish()
+  if (board) repaintInk(board.context, board.rect, strokes)
+})
+
+function begin(touch: InkTouch) {
+  const board = surface.value
+  if (!board || drawing || props.saving) return
+  const point = inkPoint(touch, board.rect)
+  if (!point) return
+  activeTouch = touch.identifier ?? 0
+  drawing = [point]
+  strokes.push(drawing)
+  drawInkDot(board.context, projectInk(point, board.rect))
+}
+
+function extend(touch: InkTouch) {
+  const board = surface.value
+  if (!board || !drawing || (touch.identifier ?? 0) !== activeTouch) return
+  const point = inkPoint(touch, board.rect)
+  const last = drawing[drawing.length - 1]
+  if (!point || (point.x === last.x && point.y === last.y)) return
+  drawInkSegment(board.context, projectInk(last, board.rect), projectInk(point, board.rect))
+  drawing.push(point)
+}
+
+function finish() {
+  drawing = null
+  activeTouch = null
+}
+
+type InkEvent = { touches: ArrayLike<InkTouch>; changedTouches: ArrayLike<InkTouch> }
+function start(event: InkEvent) {
+  const touch = event.changedTouches?.[0] ?? event.touches?.[0]
+  if (touch) begin(touch)
+}
+function move(event: InkEvent) {
+  const touches = event.changedTouches?.length ? event.changedTouches : event.touches
+  for (let i = 0; i < touches.length; i++) extend(touches[i])
+}
+function end(event: InkEvent) {
+  const touches = event.changedTouches
+  if (!touches?.length) return finish()
+  for (let i = 0; i < touches.length; i++) {
+    if ((touches[i].identifier ?? 0) !== activeTouch) continue
+    extend(touches[i])
+    finish()
+    break
+  }
+}
+
+// #ifdef WEB
+let mouseTarget: HTMLElement | null = null
+function mouseStart(event: MouseEvent) {
+  if (event.button !== 0) return
+  event.preventDefault()
+  begin({ identifier: -1, clientX: event.clientX, clientY: event.clientY })
+}
+function mouseMove(event: MouseEvent) {
+  if (activeTouch === -1) extend({ identifier: -1, clientX: event.clientX, clientY: event.clientY })
+}
+function mouseEnd(event: MouseEvent) {
+  if (activeTouch !== -1) return
+  mouseMove(event)
+  finish()
+}
+onMounted(() => {
+  mouseTarget = document.getElementById(canvasId)
+  mouseTarget?.addEventListener('mousedown', mouseStart)
+  window.addEventListener('mousemove', mouseMove)
+  window.addEventListener('mouseup', mouseEnd)
+  window.addEventListener('blur', finish)
+})
+onUnmounted(() => {
+  mouseTarget?.removeEventListener('mousedown', mouseStart)
+  window.removeEventListener('mousemove', mouseMove)
+  window.removeEventListener('mouseup', mouseEnd)
+  window.removeEventListener('blur', finish)
+})
+// #endif
+
+function clear() {
+  if (props.saving) return
+  finish()
+  strokes.length = 0
+  const board = surface.value
+  if (board) repaintInk(board.context, board.rect, strokes)
+}
+function cancel() {
+  if (!props.saving) emit('close')
+}
+function save() {
+  const board = surface.value
+  if (props.saving || !board) return
+  if (!strokes.length) {
+    uni.showToast({ title: '请先写点内容', icon: 'none' })
+    return
+  }
+  finish()
+  try {
+    const image = board.handle.toDataURL()
+    if (!image.startsWith('data:image/png;base64,iVBORw0KGgo')) throw new Error('PNG export failed')
+    // The editor closes only once the attachment and drawing block have been saved.
+    emit('save', image)
+  } catch {
+    uni.showToast({ title: '手写内容保存失败，请重试', icon: 'none' })
+  }
+}
+</script>
+
+<template>
+  <view class="handwriting-backdrop">
+    <view class="handwriting-mask" @click="cancel" />
+    <view class="handwriting-sheet" :class="compact ? 'handwriting-full' : 'handwriting-card'" :style="sheetStyle">
+      <view class="handwriting-header">
+        <view class="header-copy">
+          <text class="handwriting-title">手写</text>
+          <text class="handwriting-hint">用手指或触控笔书写</text>
+        </view>
+        <button class="text-action" @click="cancel">取消</button>
+      </view>
+      <view class="canvas-shell">
+        <canvas
+          id="note-handwriting-pad"
+          type="2d"
+          class="pad-canvas"
+          :disable-scroll="true"
+          @touchstart.stop.prevent="start"
+          @touchmove.stop.prevent="move"
+          @touchend.stop.prevent="end"
+          @touchcancel.stop.prevent="finish"
+        />
+        <view v-if="!surface" class="canvas-preparing">
+          <button v-if="failed" class="secondary-action" @click="refresh">画布未就绪，点击重试</button>
+          <text v-else class="handwriting-hint">正在准备手写…</text>
+        </view>
+      </view>
+      <view class="handwriting-actions">
+        <button class="secondary-action" :disabled="!surface || saving" @click="clear">清空</button>
+        <button class="primary-action" :disabled="!surface || saving" :loading="saving" @click="save">完成</button>
+      </view>
+    </view>
+  </view>
+</template>
+
+<style scoped>
+.handwriting-backdrop {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1600;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+}
+.handwriting-mask,
+.canvas-preparing {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+.handwriting-mask { background-color: rgba(25, 22, 17, 0.42); }
+.handwriting-sheet {
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+  border-radius: 24px;
+  background-color: #faf8f2;
+  box-sizing: border-box;
+  box-shadow: 0 18px 54px rgba(41, 36, 28, 0.2);
+}
+.handwriting-card { width: 94%; max-width: 680px; }
+.handwriting-full {
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+  border-radius: 0;
+}
+.handwriting-header,
+.handwriting-actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+.header-copy { display: flex; flex-direction: column; }
+.handwriting-title { color: #29251f; font-size: 21px; font-weight: 700; }
+.handwriting-hint { margin-top: 4px; color: #857d70; font-size: 13px; }
+.text-action,
+.secondary-action,
+.primary-action {
+  min-width: 72px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 18px;
+  border-width: 0;
+  border-radius: 14px;
+  font-size: 15px;
+  line-height: 44px;
+}
+/* #ifndef APP */
+.text-action::after,
+.secondary-action::after,
+.primary-action::after { border: 0; }
+/* #endif */
+.text-action { color: #6d6558; background-color: transparent; }
+.canvas-shell {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  margin: 18px 0;
+  overflow: hidden;
+  border: 1px solid rgba(73, 64, 50, 0.16);
+  border-radius: 18px;
+  background-color: #ffffff;
+}
+.pad-canvas {
+  width: 100%;
+  height: 100%;
+  background-color: #ffffff;
+  /* #ifdef WEB */
+  touch-action: none;
+  /* #endif */
+}
+.canvas-preparing {
+  z-index: 2;
+  display: flex;flex-direction:row;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(255, 255, 255, 0.88);
+}
+.handwriting-actions { justify-content: flex-end; }
+.secondary-action { color: #494032; background-color: #f1ede4; }
+.primary-action {
+  min-width: 112px;
+  margin-left: 12px;
+  color: #494032;
+  background-color: #f7e7ad;
+  font-weight: 600;
+}
+</style>

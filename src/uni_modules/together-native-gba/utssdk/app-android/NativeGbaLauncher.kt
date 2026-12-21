@@ -10,6 +10,7 @@ internal object NativeGbaLauncher {
     private const val CLOSED_SESSION = "closed_session"
 
     fun open(activity: Activity, romPath: String, gameTitle: String, gameIdentity: String, sessionId: String): Boolean {
+        if (activity.isFinishing || activity.isDestroyed || activity is NativeGbaActivity) return false
         val rom = File(romPath)
         if (!rom.isFile || rom.length() <= 0L || sessionId.isBlank()) return false
         return try {

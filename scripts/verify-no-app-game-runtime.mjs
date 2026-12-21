@@ -4,7 +4,8 @@ import { resolve } from 'node:path'
 const platform = process.argv[2]
 if (!['h5', 'mp-weixin', 'app'].includes(platform)) throw new Error('请指定 h5、mp-weixin 或 app')
 
-const leakedRuntime = resolve(`dist/build/${platform}/static/games/emulatorjs`)
+const root = platform === 'h5' && process.env.NOTES_QA_BUILD === '1' ? 'dist/qa' : 'dist/build'
+const leakedRuntime = resolve(`${root}/${platform}/static/games/emulatorjs`)
 try {
   await access(leakedRuntime)
   throw new Error(`${platform} 构建错误地包含了已停用的 EmulatorJS GBA 运行时：${leakedRuntime}`)
@@ -19,7 +20,7 @@ try {
 if (platform !== 'app') {
   const appOnlyPages = ['library', 'reader', 'games', 'game-player', 'comics']
   if (platform === 'h5') {
-    const assets = await readdir(resolve('dist/build/h5/assets'))
+    const assets = await readdir(resolve(root,'h5/assets'))
     for (const name of appOnlyPages) {
       if (assets.some(file => file.startsWith(`${name}-`) || file.startsWith(`pages-${name}-`))) throw new Error(`H5 仍然包含 App 专属页面资源：${name}`)
     }

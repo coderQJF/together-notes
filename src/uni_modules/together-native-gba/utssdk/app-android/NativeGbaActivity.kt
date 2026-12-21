@@ -6,10 +6,15 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Bundle
+import android.os.Build
 import android.os.Process
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Toast
+import android.window.OnBackInvokedDispatcher
 import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Memory
@@ -40,22 +45,17 @@ internal class NativeGbaActivity : Activity() {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            )
-
         val romPath = intent.getStringExtra(EXTRA_ROM_PATH).orEmpty()
         val title = intent.getStringExtra(EXTRA_GAME_TITLE).orEmpty().ifBlank { "本机 GBA" }
         val identity = intent.getStringExtra(EXTRA_GAME_IDENTITY).orEmpty().ifBlank { "gba-game" }
         sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
         gameView = NativeGbaView(this, title)
-        setContentView(gameView)
+        showGameView()
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                toggleMenu()
+            }
+        }
 
         val rom = File(romPath)
         if (!rom.isFile || rom.length() <= 0L) {
@@ -71,6 +71,33 @@ internal class NativeGbaActivity : Activity() {
             gameView.onSaves = { controls?.openSaves() }
             gameView.onSpeed = { speed -> it.speed = speed }
             it.start()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showGameView() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            val content = FrameLayout(this)
+            content.addView(gameView)
+            // Resize the whole touch surface, so drawing and hit testing
+            // stay aligned on landscape displays with a cutout.
+            content.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.mandatorySystemGestures())
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                insets
+            }
+            setContentView(content)
+            window.insetsController?.apply {
+                systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsets.Type.systemBars())
+            }
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            setContentView(gameView)
         }
     }
 
@@ -92,14 +119,18 @@ internal class NativeGbaActivity : Activity() {
     fun resumeGame() { gameView.releaseInputs(); session?.paused = backgrounded }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-    override fun onBackPressed() {
+    override fun onBackPressed() = toggleMenu()
+
+    private fun toggleMenu() {
         if (controls?.isOpen == true) controls?.dismiss() else controls?.openMenu()
     }
 
     override fun onDestroy() {
         session?.close()
         session = null
-        NativeGbaLauncher.markClosed(this, sessionId)
+        // Android may recreate this Activity while the Vapor player page is
+        // still in the stack. Only notify it when the user actually leaves.
+        if (isFinishing) NativeGbaLauncher.markClosed(this, sessionId)
         super.onDestroy()
     }
 

@@ -1,11 +1,19 @@
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import WebSocket from 'ws'
 import { createApp } from '../server/index.mjs'
 
-const edge = process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+const edge = process.env.EDGE_PATH || process.env.CHROME_PATH || [
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(existsSync)
+if (!edge || !existsSync(edge)) throw new Error('Set EDGE_PATH or CHROME_PATH to an installed Chromium browser')
 let baseUrl = process.env.PREVIEW_URL || ''
 const outputDir = resolve(process.env.CAPTURE_DIR || 'artifacts/mobile-audit')
 let session = process.env.QA_SESSION || ''
@@ -39,20 +47,58 @@ async function waitForText(page, expected, timeout = 10000) {
   throw new Error(`Timed out waiting for text: ${expected}\nObserved: ${observed}`)
 }
 
+async function selectPaperScope(page, scope) {
+  await page.call('Runtime.evaluate', { expression: "document.querySelector('.paper-meta .scope-field').click()" })
+  await waitForText(page, scope)
+  // The mobile wheel mounts before its initial index has been restored.
+  await wait(400)
+  const result = await page.call('Runtime.evaluate', {
+    expression: `(() => {
+      const byLabel = node => node.textContent.trim() === ${JSON.stringify(scope)}
+      const option = [...document.querySelectorAll('.uni-picker__select-item')].find(byLabel)
+      if (option) { option.click(); return 'desktop' }
+      const wheel = document.querySelector('.picker-view-column')
+      const items = [...document.querySelectorAll('.uni-picker__view-item')]
+      const from = items.findIndex(node => node.textContent.trim() === document.querySelector('.paper-meta .scope-field').textContent.trim())
+      const to = items.findIndex(byLabel)
+      if (!wheel || from < 0 || to < 0) return 'missing'
+      wheel.focus()
+      for (let step = 0; step < Math.abs(to - from); step++) {
+        wheel.dispatchEvent(new KeyboardEvent('keydown', { key: to > from ? 'ArrowDown' : 'ArrowUp', bubbles: true, cancelable: true }))
+      }
+      return 'wheel'
+    })()`, returnByValue: true,
+  })
+  if (result.result.value === 'missing') throw new Error('Missing paper visibility picker for ' + scope)
+  if (result.result.value === 'wheel') {
+    await wait(500)
+    await page.call('Runtime.evaluate', { expression: "document.querySelector('.uni-picker__header-btn-ok').click()" })
+  }
+  await wait(350)
+  const selected = await page.call('Runtime.evaluate', {
+    expression: "document.querySelector('.paper-meta .scope-field').textContent.trim()", returnByValue: true,
+  })
+  if (selected.result.value !== scope) throw new Error('Inline paper visibility did not update: ' + selected.result.value)
+}
+
 async function auditHoldSelection(page, width, screenName) {
   const evaluate = async expression => (await page.call('Runtime.evaluate', { expression, returnByValue: true })).result.value
-  const state = () => evaluate(`(() => {const scroll=document.querySelector('.feed-scroll .uni-scroll-view-scrollbar-hidden');const card=document.querySelector('.hold-pressed');return {selecting:Boolean(document.querySelector('.bulk-selection-bar')),selected:document.querySelectorAll('.selected-card').length,scroll:scroll?.scrollTop||0,pressed:Boolean(card),scale:card?new DOMMatrixReadOnly(getComputedStyle(card).transform).a:1};})()`)
+  const state = () => evaluate(`(() => {const feed=document.querySelector('.feed-scroll');const scroll=[feed,...feed.querySelectorAll('*')].find(node=>/(auto|scroll)/.test(getComputedStyle(node).overflowY)&&node.scrollHeight>node.clientHeight);const card=document.querySelector('.hold-pressed');return {selecting:Boolean(document.querySelector('.bulk-selection-bar')),selected:document.querySelectorAll('.selected-card').length,scroll:scroll?.scrollTop||0,pressed:Boolean(card),scale:card?new DOMMatrixReadOnly(getComputedStyle(card).transform).a:1};})()`)
   const target = () => evaluate(`(() => {const viewport=document.querySelector('.feed-scroll').getBoundingClientRect();const cards=[...document.querySelectorAll('.feed-list .selectable-card')];const node=cards.find(node=>{const r=node.getBoundingClientRect();return r.top>=viewport.top+2&&r.bottom<=viewport.bottom-2})||cards.find(node=>{const r=node.getBoundingClientRect();return r.bottom>viewport.top+70&&r.top<viewport.bottom-70});if(!node)return null;const r=node.getBoundingClientRect();return {x:r.left+Math.min(45,r.width/3),y:Math.max(viewport.top+24,Math.min(r.top+Math.min(70,r.height/2),viewport.bottom-24))};})()`)
   const touch = (type, point) => page.call('Input.dispatchTouchEvent', { type, touchPoints: point ? [point] : [] })
   let point = await target()
   if (!point) throw new Error('No visible card for selection audit')
   await touch('touchStart', point)
-  await wait(400)
+  // Capture during the press, without extending a 400ms gesture past the
+  // 650ms hold threshold while CDP encodes or saves a screenshot.
+  await wait(240)
+  const pressing = page.call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  await wait(160)
   const shortHold = await state()
-  if (shortHold.selecting || !shortHold.pressed || shortHold.scale > .99 || shortHold.scale < .96) throw new Error('400ms must show press feedback without selecting: '+JSON.stringify(shortHold))
-  const pressShot = await page.call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
-  await writeFile(join(outputDir, `${width}-${screenName}-press.png`), Buffer.from(pressShot.data, 'base64'))
   await touch('touchCancel')
+  if (shortHold.selecting || !shortHold.pressed || shortHold.scale > .99 || shortHold.scale < .96) throw new Error('400ms must show press feedback without selecting: '+JSON.stringify(shortHold))
+  const pressShot = await pressing
+  await writeFile(join(outputDir, `${width}-${screenName}-press.png`), Buffer.from(pressShot.data, 'base64'))
   await wait(340)
   if ((await state()).selecting || (await state()).pressed) throw new Error('Cancelled short hold leaked selection or press feedback')
   point = await target()
@@ -100,7 +146,7 @@ async function auditHoldSelection(page, width, screenName) {
     if ((await state()).selected !== expected) throw new Error('Fresh card tap could not toggle selection after a cancelled/system-interrupted hold')
   }
   await evaluate(`document.querySelector('.bulk-selection-toolbar .selection-all').click()`)
-  const all = await evaluate(`({count:document.querySelectorAll('.selected-card').length,cards:document.querySelectorAll('.selectable-card:not(.selection-locked)').length,checked:Boolean(document.querySelector('.selection-all .status-icon.checked'))})`)
+  const all = await evaluate(`({count:document.querySelectorAll('.selected-card').length,cards:document.querySelectorAll('.selectable-card:not(.selection-locked)').length,checked:Boolean(document.querySelector('.selection-all .status-icon.status-checked'))})`)
   if (!all.checked || all.count !== all.cards || all.count < 2) throw new Error('Select-all did not select only available cards: '+JSON.stringify(all))
   await evaluate(`document.querySelector('.bulk-selection-toolbar .selection-all').click()`)
   if ((await state()).selected !== 0 || !(await state()).selecting) throw new Error('Deselect-all should retain the explicit selection mode')
@@ -113,14 +159,14 @@ async function auditHoldSelection(page, width, screenName) {
   await waitForText(page, '已选择 1 项')
   await evaluate(`document.querySelector('.bulk-selection-toolbar .selection-delete').click()`)
   await waitForText(page, '删除选中的 1 条内容？')
-  await evaluate(`document.querySelector('.uni-modal__btn_default').click()`)
+  await evaluate(`document.querySelector('.uni-modal-dialog__action--cancel').click()`)
   await wait(200)
   if (!(await state()).selecting || (await state()).selected !== 1) throw new Error('Cancelling deletion lost the selected items')
   return { shortHoldMs: 400, selectionHoldMs: 700, scale: shortHold.scale, swipeScroll: swipe.scroll - scrollBefore, preservedScroll: resumed.scroll, rightToggle, interruptedSelectionPreserved: true, selectAll: all.count }
 }
 
 async function getJson(url, options) {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
+  for (let attempt = 0; attempt < (options ? 100 : 6); attempt += 1) {
     try {
       const response = await fetch(url, options)
       if (response.ok) return response.json()
@@ -167,7 +213,7 @@ async function buildQaH5() {
     const build = spawn(command, args, {
       stdio: 'inherit',
       windowsHide: true,
-      env: { ...process.env, VITE_API_BASE: '/api', VITE_QA_APP_LOGIN: '1', VITE_QA_MP_CREDENTIAL: '1', VITE_QA_READER_SAMPLE: '1' },
+      env: { ...process.env, NOTES_QA_BUILD: '1', VITE_API_BASE: '/api', VITE_QA_APP_LOGIN: '1', VITE_QA_MP_CREDENTIAL: '1', VITE_QA_READER_SAMPLE: '1' },
     })
     build.once('error', reject)
     build.once('exit', code => code === 0 ? resolveBuild() : reject(new Error(`H5 QA build failed with exit code ${code}`)))
@@ -199,6 +245,10 @@ class Cdp {
       this.pending.delete(message.id)
       clearTimeout(pending.timer)
       if (message.error) pending.reject(new Error(message.error.message))
+      else if (message.result?.exceptionDetails) {
+        const details = message.result.exceptionDetails
+        pending.reject(new Error(this.screen + ' evaluation failed: ' + (details.exception?.description || details.text)))
+      }
       else pending.resolve(message.result)
     })
   }
@@ -233,7 +283,9 @@ if (!baseUrl) {
     }
     throw new Error(`Unexpected QA network request: ${input}`)
   }
-  qaApp = createApp({ dbPath: ':memory:', testAuth: true, publicDir: resolve('dist/build/h5'), fetchImpl: qaFetch, aiConfig: { apiKey: 'qa-key', apiType: 'chat_completions', baseUrl: 'https://models.example/v1', model: 'qa-search-model', rateLimitPerMinute: 100 } })
+  const publicDir = resolve('dist/qa/h5')
+  if (!existsSync(join(publicDir, 'index.html'))) throw new Error('Missing Vapor QA build. Run npm run qa:mobile without QA_SKIP_BUILD.')
+  qaApp = createApp({ dbPath: ':memory:', testAuth: true, publicDir, fetchImpl: qaFetch, aiConfig: { apiKey: 'qa-key', apiType: 'chat_completions', baseUrl: 'https://models.example/v1', model: 'qa-search-model', rateLimitPerMinute: 100 } })
   await new Promise((resolveListen, reject) => {
     qaApp.server.once('error', reject)
     qaApp.server.listen(0, '127.0.0.1', resolveListen)
@@ -342,7 +394,7 @@ const screens = [
   { name: 'guest-us', path: '/pages/us/us', ready: '推荐给朋友', anonymous: true, guest: true },
   { name: 'index-us-edit', path: '/pages/us/us', ready: '有各自的小记', click: '编辑', clicked: '保存' },
   { name: 'index-us-phone', path: '/pages/us/us', ready: 'Stock Platform 联动', click: '绑定', clicked: '中国大陆手机号' },
-  { name: 'index-us-app-login', path: '/pages/us/us', ready: '在 Android App 登录', click: '设置', clicked: 'App 登录密码' },
+  { name: 'index-us-app-login', path: '/pages/us/us', ready: '在 Android App 登录', selector: '.app-login-card .account-edit', click: '设置', clicked: 'App 登录密码' },
   ...(itemId ? [{ name: 'detail-note', path: `/pages/detail/detail?id=${encodeURIComponent(itemId)}`, ready: '周末一起去看展' }] : []),
   ...(itemId ? [{ name: 'detail-note-gallery', path: `/pages/detail/detail?id=${encodeURIComponent(itemId)}`, ready: '附件', preClickSelector: '.thumbnail' }] : []),
   ...(ledgerId ? [{ name: 'detail-note-ledger', path: `/pages/detail/detail?id=${encodeURIComponent(ledgerId)}`, ready: '记账汇总', ledgerSummary: true }] : []),
@@ -354,7 +406,7 @@ const screens = [
   { name: 'editor-paper-empty', path: '/pages/editor/editor?kind=note', ready: '标题', paperEmpty: true },
   { name: 'editor-paper-new-todo-checked', path: '/pages/editor/editor?kind=note', ready: '标题', paperEmpty: true, newTodoChecked: true },
   ...(paperId ? [{ name: 'editor-note-paper', path: `/pages/editor/editor?id=${encodeURIComponent(paperId)}`, ready: '灵感纸' }] : []),
-  ...(paperId ? [{ name: 'editor-note-paper-todo-checked', path: `/pages/editor/editor?id=${encodeURIComponent(paperId)}`, ready: '灵感纸', preClickSelector: '.todo-row uni-button' }] : []),
+  ...(paperId ? [{ name: 'editor-note-paper-todo-checked', path: `/pages/editor/editor?id=${encodeURIComponent(paperId)}`, ready: '灵感纸', preClickSelector: '.todo-row :is(.uni-button, button)' }] : []),
   ...(paperId ? [{ name: 'editor-note-paper-todo-flow', path: `/pages/editor/editor?id=${encodeURIComponent(paperId)}`, ready: '灵感纸', todoFlow: true }] : []),
   ...(paperId ? [{ name: 'editor-note-paper-keyboard', path: `/pages/editor/editor?id=${encodeURIComponent(paperId)}`, ready: '灵感纸', keyboardScenario: true }] : []),
   ...(paperId ? [{ name: 'editor-note-paper-settings', path: `/pages/editor/editor?id=${encodeURIComponent(paperId)}`, ready: '灵感纸', paperSettings: true }] : []),
@@ -380,10 +432,11 @@ const browser = spawn(edge, [
   '--no-first-run',
   '--no-default-browser-check',
   '--disable-sync',
+  '--disable-background-networking',
+  '--disable-background-mode',
   '--disable-gpu',
   '--hide-scrollbars',
-  '--disable-web-security',
-  '--remote-allow-origins=*',
+  '--remote-debugging-address=127.0.0.1',
   `--remote-debugging-port=${remotePort}`,
   `--user-data-dir=${profileDir}`,
   'about:blank',
@@ -423,6 +476,8 @@ try {
     await page.call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
 
     for (const screen of screens) {
+      page.screen = width + ' ' + screen.name
+      console.log('Checking ' + page.screen)
       const apiRequestStart = page.apiRequests.length
       const remoteCountBefore = screen.offlineSave ? (await apiRequest('/api/items', 'GET', undefined, session)).filter(item => item.title === screen.offlineSave).length : 0
       await page.call('Network.setBlockedURLs', { urls: screen.offline ? ['*/api/*'] : [] })
@@ -503,7 +558,7 @@ try {
       if (screen.guestImport) {
         await page.call('Runtime.evaluate', { expression: `(() => { const fields=document.querySelectorAll('.auth-form input'); for(const [i,value] of ['guest-qa','Guest-QA-password-2026'].entries()){Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(fields[i],value);fields[i].dispatchEvent(new Event('input',{bubbles:true}))}document.querySelector('.consent').click();document.querySelector('.login-card .primary').click() })()` })
         await waitForText(page, '同步本机游客记录？')
-        await page.call('Runtime.evaluate', { expression: `document.querySelector(${JSON.stringify(screen.guestImport === 'accept' ? '.uni-modal__btn_primary' : '.uni-modal__btn_default')}).click()` })
+        await page.call('Runtime.evaluate', { expression: `document.querySelector(${JSON.stringify(screen.guestImport === 'accept' ? '.uni-modal-dialog__action--confirm' : '.uni-modal-dialog__action--cancel')}).click()` })
         await waitForText(page, '随手记下')
         const title = `游客导入-${width}-${screen.guestImport}`
         if (screen.guestImport === 'accept') {
@@ -519,9 +574,9 @@ try {
         }
       }
       if (screen.paperEmpty) {
-        await page.call('Runtime.evaluate', { expression: `(() => { const buttons=[...document.querySelectorAll('uni-button')]; buttons.find(node=>node.textContent.trim()==='格式').click() })()` })
+        await page.call('Runtime.evaluate', { expression: `(() => { const buttons=[...document.querySelectorAll(':is(.uni-button, button)')]; buttons.find(node=>node.textContent.trim()==='格式').click() })()` })
         await waitForText(page, '备忘录格式')
-        await page.call('Runtime.evaluate', { expression: `(() => { [...document.querySelectorAll('.format-picker > uni-button')].find(node=>node.textContent.includes('灵感纸')).click() })()` })
+        await page.call('Runtime.evaluate', { expression: `(() => { [...document.querySelectorAll('.format-picker > :is(.uni-button, button)')].find(node=>node.textContent.includes('灵感纸')).click() })()` })
         await waitForText(page, '灵感纸')
       }
       if (screen.offlineSave) {
@@ -533,13 +588,13 @@ try {
         await page.call('Page.navigate', { url: route('/pages/index/index', ++navigationNonce) })
         if (screen.path.includes('reminder')) {
           await waitForText(page, '随手记下')
-          await page.call('Runtime.evaluate', { expression: `(() => { [...document.querySelectorAll('.dock uni-button')].find(node=>node.textContent.trim()==='提醒').click() })()` })
+          await page.call('Runtime.evaluate', { expression: `(() => { [...document.querySelectorAll('.dock :is(.uni-button, button)')].find(node=>node.textContent.trim()==='提醒').click() })()` })
         }
         await waitForText(page, screen.offlineSave)
         // Reloading the document while API requests are blocked verifies durable storage.
         await page.call('Page.reload', { ignoreCache: true })
         await waitForText(page, '随手记下')
-        if (screen.path.includes('reminder')) await page.call('Runtime.evaluate', { expression: `(() => { [...document.querySelectorAll('.dock uni-button')].find(node=>node.textContent.trim()==='提醒').click() })()` })
+        if (screen.path.includes('reminder')) await page.call('Runtime.evaluate', { expression: `(() => { [...document.querySelectorAll('.dock :is(.uni-button, button)')].find(node=>node.textContent.trim()==='提醒').click() })()` })
         await waitForText(page, screen.offlineSave)
         await page.call('Runtime.evaluate', { expression: `(() => { [...document.querySelectorAll('.feed-list .card')].find(node=>node.textContent.includes(${JSON.stringify(screen.offlineSave)})).click() })()` })
         await waitForText(page, screen.offlineSave)
@@ -557,17 +612,12 @@ try {
         const before = await apiRequest(`/api/items/${encodeURIComponent(paperId)}`, 'GET', undefined, session)
         await page.call('Runtime.evaluate', { expression: `document.querySelector('.paper-meta .pin-setting').click()` })
         for (const scope of ['我们俩', '仅自己']) {
-          await page.call('Runtime.evaluate', { expression: `document.querySelector('.paper-meta uni-picker').click()` })
-          await wait(150)
-          await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('.uni-picker-select .uni-picker-item')].find(node=>node.textContent.trim()===${JSON.stringify(scope)}).click()})()` })
-          await wait(150)
-          const selected = await page.call('Runtime.evaluate', { expression: `document.querySelector('.paper-meta .scope-field').textContent.trim()`, returnByValue: true })
-          if (selected.result.value !== scope) throw new Error('Inline paper visibility did not update: '+selected.result.value)
+          await selectPaperScope(page, scope)
         }
         for (const format of ['经典备忘', '灵感纸']) {
-          await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('uni-button')].find(node=>node.textContent.trim()==='格式').click()})()` })
+          await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll(':is(.uni-button, button)')].find(node=>node.textContent.trim()==='格式').click()})()` })
           await waitForText(page, '备忘录格式')
-          await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('.format-picker > uni-button')].find(node=>node.textContent.includes(${JSON.stringify(format)})).click()})()` })
+          await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('.format-picker > :is(.uni-button, button)')].find(node=>node.textContent.includes(${JSON.stringify(format)})).click()})()` })
           await waitForText(page, format === '经典备忘' ? '可见范围' : '灵感纸')
         }
         await page.call('Runtime.evaluate', { expression: `document.querySelector('.paper-save').click()` })
@@ -576,17 +626,17 @@ try {
         if (saved.scope !== 'mine' || saved.pinned !== !before.pinned || JSON.stringify(saved.blocks) !== JSON.stringify(before.blocks) || JSON.stringify(saved.links) !== JSON.stringify(before.links) || JSON.stringify(saved.attachments) !== JSON.stringify(before.attachments)) throw new Error('Inline settings or note content failed to survive format switching and saving')
         await page.call('Page.navigate', { url: route(screen.path, ++navigationNonce) })
         await waitForText(page, '灵感纸')
-        const inline = await page.call('Runtime.evaluate', { expression: `(() => {const row=document.querySelector('.paper-meta'),scope=row?.querySelector('.scope-field'),pin=row?.querySelector('.pin-setting');return {scopeHeight:scope?.getBoundingClientRect().height,pinHeight:pin?.getBoundingClientRect().height,pinWidth:pin?.getBoundingClientRect().width,contained:pin?.getBoundingClientRect().right<=innerWidth,modal:Boolean(document.querySelector('.format-picker-layer')),checked:Boolean(pin?.querySelector('.uni-switch-input-checked'))};})()`, returnByValue: true })
+        const inline = await page.call('Runtime.evaluate', { expression: `(() => {const row=document.querySelector('.paper-meta'),scope=row?.querySelector('.scope-field'),pin=row?.querySelector('.pin-setting');return {scopeHeight:scope?.getBoundingClientRect().height,pinHeight:pin?.getBoundingClientRect().height,pinWidth:pin?.getBoundingClientRect().width,contained:pin?.getBoundingClientRect().right<=innerWidth,modal:Boolean(document.querySelector('.format-picker-layer')),checked:Boolean(pin?.matches('.uni-switch-active') || pin?.querySelector('.uni-switch-active'))};})()`, returnByValue: true })
         const value = inline.result.value
         if (!value || value.scopeHeight < 44 || value.pinHeight < 44 || value.pinWidth < 44 || !value.contained || value.modal || value.checked !== saved.pinned) throw new Error('Paper settings are not directly usable inline after reopening: '+JSON.stringify(value))
-        await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('uni-button')].find(node=>node.textContent.trim()==='格式').click()})()` })
+        await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll(':is(.uni-button, button)')].find(node=>node.textContent.trim()==='格式').click()})()` })
         await waitForText(page, '备忘录格式')
-        await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('.format-picker > uni-button')].find(node=>node.textContent.includes('经典备忘')).click()})()` })
+        await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('.format-picker > :is(.uni-button, button)')].find(node=>node.textContent.includes('经典备忘')).click()})()` })
         await waitForText(page, '可见范围')
         const editedBody = await page.call('Runtime.evaluate', { expression: `(() => {const field=document.querySelector('.content-input textarea');const text=field.value+'\\n经典模式追加的正文必须保留';Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,text);field.dispatchEvent(new Event('input',{bubbles:true,composed:true}));return text})()`, returnByValue: true })
-        await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('uni-button')].find(node=>node.textContent.trim()==='格式').click()})()` })
+        await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll(':is(.uni-button, button)')].find(node=>node.textContent.trim()==='格式').click()})()` })
         await waitForText(page, '备忘录格式')
-        await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('.format-picker > uni-button')].find(node=>node.textContent.includes('灵感纸')).click()})()` })
+        await page.call('Runtime.evaluate', { expression: `(() => {[...document.querySelectorAll('.format-picker > :is(.uni-button, button)')].find(node=>node.textContent.includes('灵感纸')).click()})()` })
         await waitForText(page, '灵感纸')
         const editedTextVisible = await page.call('Runtime.evaluate', { expression: `[...document.querySelectorAll('.paragraph-input textarea')].some(field=>field.value.includes('经典模式追加的正文必须保留'))`, returnByValue: true })
         if (!editedTextVisible.result.value) throw new Error('Switching back to paper silently discarded the edited classic body')
@@ -611,7 +661,7 @@ try {
         await wait(150)
         await page.call('Runtime.evaluate', { expression: `(() => { const field=document.querySelector('.todo-row input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'新建时勾选后仍可编辑'); field.dispatchEvent(new Event('input',{bubbles:true,composed:true})); })()` })
         await wait(150)
-        const checked = await page.call('Runtime.evaluate', { expression: `(() => {const row=document.querySelector('.todo-row');return row.classList.contains('checked') && Boolean(row.querySelector('.status-icon.checked')) && row.querySelector('input').value==='新建时勾选后仍可编辑' && !row.querySelector('input').disabled;})()`, returnByValue: true })
+        const checked = await page.call('Runtime.evaluate', { expression: `(() => {const row=document.querySelector('.todo-row');return row.classList.contains('checked') && Boolean(row.querySelector('.status-icon.status-checked')) && row.querySelector('input').value==='新建时勾选后仍可编辑' && !row.querySelector('input').disabled;})()`, returnByValue: true })
         if (!checked.result.value) throw new Error('New paper todo cannot be checked and edited')
       }
       if (screen.preClickSelector) {
@@ -629,7 +679,7 @@ try {
         })
         if (!targetAlreadyVisible.result.value) {
           const clickResult = await page.call('Runtime.evaluate', {
-            expression: `(() => { const expected = ${JSON.stringify(screen.click)}; const selector = ${JSON.stringify(screen.selector || '')}; const controls = [...document.querySelectorAll('uni-button, button')]; const node = (selector ? document.querySelector(selector) : null) || controls.find(item => item.textContent.trim() === expected) || controls.find(item => String(item.getAttribute('aria-label') || '').startsWith(expected)) || controls.find(item => item.textContent.trim().includes(expected)); if (!node) return false; if (typeof node.click === 'function') node.click(); else node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })); return true })()`,
+            expression: `(() => { const expected = ${JSON.stringify(screen.click)}; const selector = ${JSON.stringify(screen.selector || '')}; const controls = [...document.querySelectorAll(':is(.uni-button, button)')]; const node = (selector ? document.querySelector(selector) : null) || controls.find(item => item.textContent.trim() === expected) || controls.find(item => String(item.getAttribute('aria-label') || '').startsWith(expected)) || controls.find(item => item.textContent.trim().includes(expected)); if (!node) return false; if (typeof node.click === 'function') node.click(); else node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true })); return true })()`,
             returnByValue: true,
           })
           if (!clickResult.result.value) throw new Error(`Could not find control: ${screen.click}`)
@@ -691,7 +741,7 @@ try {
         if (!askResult.result.value) throw new Error(`Could not fill AI question: ${screen.ask}`)
         await wait(100)
         const submitResult = await page.call('Runtime.evaluate', {
-          expression: `(() => { const controls = [...document.querySelectorAll('uni-button, button')]; const node = controls.find(item => String(item.getAttribute('aria-label') || '').startsWith('发送问题')); if (!node) return false; node.click(); return true })()`,
+          expression: `(() => { const controls = [...document.querySelectorAll(':is(.uni-button, button)')]; const node = controls.find(item => String(item.getAttribute('aria-label') || '').startsWith('发送问题')); if (!node) return false; node.click(); return true })()`,
           returnByValue: true,
         })
         if (!submitResult.result.value) throw new Error('Could not submit AI question')
@@ -706,7 +756,7 @@ try {
       }
 
       if (screen.name.startsWith('editor-paper') || screen.name.startsWith('editor-note-paper')) {
-        const geometry = await page.call('Runtime.evaluate', { expression: `(() => { const row=document.querySelector('.todo-row');const icon=document.querySelector('.paper-save .tool-icon');const circle=row?.querySelector('.status-icon');const hit=row?.querySelector('button');return {rowHeight:row?.getBoundingClientRect().height,blockPadding:row?getComputedStyle(row.closest('.block')).paddingTop:null,saveBackground:icon?getComputedStyle(icon).backgroundColor:null,saveWidth:icon?.getBoundingClientRect().width,saveHeight:icon?.getBoundingClientRect().height,saveBare:Boolean(icon?.querySelector('.save-check'))&&!document.querySelector('.paper-save .status-icon'),circleOffset:circle?circle.getBoundingClientRect().left-row.getBoundingClientRect().left:0,hitWidth:hit?.getBoundingClientRect().width,hitHeight:hit?.getBoundingClientRect().height}; })()`, returnByValue: true })
+        const geometry = await page.call('Runtime.evaluate', { expression: `(() => { const row=document.querySelector('.todo-row');const icon=document.querySelector('.paper-save .tool-icon');const circle=row?.querySelector('.status-icon');const hit=row?.querySelector(':is(.uni-button, button)');return {rowHeight:row?.getBoundingClientRect().height,blockPadding:row?getComputedStyle(row.closest('.block')).paddingTop:null,saveBackground:icon?getComputedStyle(icon).backgroundColor:null,saveWidth:icon?.getBoundingClientRect().width,saveHeight:icon?.getBoundingClientRect().height,saveBare:Boolean(icon?.querySelector('.save-check'))&&!document.querySelector('.paper-save .status-icon'),circleOffset:circle?circle.getBoundingClientRect().left-row.getBoundingClientRect().left:0,hitWidth:hit?.getBoundingClientRect().width,hitHeight:hit?.getBoundingClientRect().height}; })()`, returnByValue: true })
         if (geometry.result.value.rowHeight && geometry.result.value.rowHeight !== 44) throw new Error('Paper todo row is not compact: '+JSON.stringify(geometry.result.value))
         if (geometry.result.value.blockPadding && geometry.result.value.blockPadding !== '0px') throw new Error('Paper todo still has block padding')
         if (geometry.result.value.saveBackground && geometry.result.value.saveBackground !== 'rgba(0, 0, 0, 0)') throw new Error('Save icon still has a filled background')
@@ -727,7 +777,7 @@ try {
             const rect = node.getBoundingClientRect()
             return { tag: node.tagName.toLowerCase(), cls: String(node.className || '').slice(0, 100), text: String(node.textContent || '').trim().slice(0, 50), left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) }
           }).filter(item => item.width > 0 && (item.left < -1 || item.right > innerWidth + 1)).slice(0, 30)
-          const tinyControls = all.filter(node => ['BUTTON', 'INPUT', 'TEXTAREA'].includes(node.tagName)).map(node => {
+          const tinyControls = all.filter(node => node.matches('.uni-button, button, input, textarea')).map(node => {
             const rect = node.getBoundingClientRect()
             return { tag: node.tagName.toLowerCase(), cls: String(node.className || '').slice(0, 100), text: String(node.textContent || '').trim().slice(0, 40), width: Math.round(rect.width), height: Math.round(rect.height) }
           }).filter(item => item.width > 0 && (item.width < 40 || item.height < 40)).slice(0, 30)
@@ -754,20 +804,20 @@ try {
         if (screen.path.includes('reminder')) {
           await page.call('Page.navigate',{url:route('/pages/index/index',++navigationNonce)})
           await waitForText(page,'随手记下')
-          await page.call('Runtime.evaluate',{expression:`[...document.querySelectorAll('.dock uni-button')].find(node=>node.textContent.trim()==='提醒').click()`})
+          await page.call('Runtime.evaluate',{expression:`[...document.querySelectorAll('.dock :is(.uni-button, button)')].find(node=>node.textContent.trim()==='提醒').click()`})
           await waitForText(page,screen.offlineSave)
           await page.call('Runtime.evaluate',{expression:`document.querySelector('.feed-list .done').click()`})
           await waitForText(page,'已完成')
           await page.call('Page.reload',{ignoreCache:true})
           await waitForText(page,'随手记下')
-          await page.call('Runtime.evaluate',{expression:`[...document.querySelectorAll('.dock uni-button')].find(node=>node.textContent.trim()==='提醒').click()`})
+          await page.call('Runtime.evaluate',{expression:`[...document.querySelectorAll('.dock :is(.uni-button, button)')].find(node=>node.textContent.trim()==='提醒').click()`})
           await waitForText(page,'已完成')
           await page.call('Runtime.evaluate',{expression:`document.querySelector('.feed-list .card').click()`})
           await waitForText(page,'编辑')
         }
         await page.call('Runtime.evaluate',{expression:`document.querySelector('.actions .danger').click()`})
         await waitForText(page,'删除这条内容？')
-        await page.call('Runtime.evaluate',{expression:`document.querySelector('.uni-modal__btn_primary').click()`})
+        await page.call('Runtime.evaluate',{expression:`document.querySelector('.uni-modal-dialog__action--confirm').click()`})
         await waitForText(page,'已删除')
         const remaining=await page.call('Runtime.evaluate',{expression:`(() => {const stored=JSON.parse(localStorage.getItem('guest-items-v1')||'[]');return (stored.data||stored).length})()`,returnByValue:true})
         if(remaining.result.value!==0)throw new Error('Guest deletion did not persist')
@@ -791,6 +841,15 @@ try {
   await writeFile(join(outputDir, 'layout-report.json'), `${JSON.stringify(report, null, 2)}\n`)
   console.log(`Captured ${report.length} mobile screens in ${outputDir}`)
   console.log(`Overflow cases: ${report.filter(item => item.scrollWidth > item.viewport).length}`)
+} catch (error) {
+  if (page?.screen) {
+    try {
+      const { data } = await page.call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+      await writeFile(join(outputDir, page.screen.replace(' ', '-') + '-failed.png'), Buffer.from(data, 'base64'))
+    } catch {}
+    console.error('Failed mobile check', page.screen)
+  }
+  throw error
 } finally {
   if (page) page.close()
   try {
@@ -801,7 +860,10 @@ try {
   } catch {
     // Browser may already be closing.
   }
-  browser.kill()
+  if (browser.exitCode === null) {
+    await Promise.race([new Promise(done => browser.once('exit', done)), wait(2000)])
+    if (browser.exitCode === null) browser.kill()
+  }
   await wait(300)
   for (let attempt = 0; attempt < 12; attempt += 1) {
     try {

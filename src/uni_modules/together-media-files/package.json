@@ -1,0 +1,37 @@
+{
+  "id": "together-media-files",
+  "displayName": "小记阅读和游戏文件",
+  "version": "1.0.0",
+  "description": "Android 文档导入与 GBA 私有缓存",
+  "engines": {
+    "HBuilderX": "^5.26"
+  },
+  "dcloudext": {
+    "type": "uts",
+    "declaration": {
+      "ads": "无",
+      "data": "仅读取用户选取的文件和游戏缓存，不上传",
+      "permissions": "无新增权限"
+    }
+  },
+  "uni_modules": {
+    "dependencies": [],
+    "encrypt": [],
+    "platforms": {
+      "client": {
+        "Vue": {
+          "vue2": "n",
+          "vue3": "y"
+        },
+        "App": {
+          "app-android": {
+            "minVersion": "21"
+          },
+          "app-ios": {
+            "minVersion": "x"
+          }
+        }
+      }
+    }
+  }
+}

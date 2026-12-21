@@ -3,7 +3,7 @@ import { localReminderPlan, stockSystemNotificationPlans } from './local-reminde
 
 const STOCK_SYSTEM_NOTIFICATION_IDS_KEY = 'stock-system-notification-ids'
 
-// #ifdef APP-PLUS
+// #ifdef APP-ANDROID
 import {
   cancelAllLocalReminders as nativeCancelAll,
   cancelLocalReminder as nativeCancel,
@@ -12,6 +12,7 @@ import {
   consumeLocalReminderRoute as nativeConsumeLocalReminderRoute,
   disableReminderSync as nativeDisableSync,
   hasLocalNotificationPermission,
+  onNativeRouteResume as nativeOnRouteResume,
   openExactLocalReminderSettings,
   requestLocalNotificationPermission,
   scheduleLocalReminder as nativeSchedule,
@@ -24,19 +25,19 @@ function runNativeSafely<T>(fallback: T, action: () => T) {
 }
 
 export function scheduleLocalReminderForUser(item: Item, user: User) {
-// #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   if (!item.id) return false
   const plan = localReminderPlan(item, user)
   if (!plan) return runNativeSafely(false, () => nativeCancel(item.id!))
   return runNativeSafely(false, () => nativeSchedule(plan.id, plan.title, plan.content, plan.triggerAt, plan.repeat, plan.route))
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
 
 export function syncLocalReminders(items: Item[], user: User) {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely(0, () => {
     nativeCancelAll()
     let scheduled = 0
@@ -47,24 +48,24 @@ export function syncLocalReminders(items: Item[], user: User) {
     return scheduled
   })
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return 0
   // #endif
 }
 
 export function configureBackgroundReminderSync() {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   const session = String(uni.getStorageSync('session') || '')
   if (!session || hasPendingOfflineItems()) return runNativeSafely(false, nativeDisableSync)
   return runNativeSafely(false, () => nativeConfigureSync(reminderSyncApiBase(), session))
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
 
 export function syncStockSystemNotifications(items: Item[], messages: Message[]) {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely(0, () => {
     if (!hasLocalNotificationPermission()) {
       requestLocalNotificationPermission()
@@ -84,51 +85,59 @@ export function syncStockSystemNotifications(items: Item[], messages: Message[])
     return scheduled
   })
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return 0
   // #endif
 }
 
 export function cancelLocalReminder(id?: string) {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return id ? runNativeSafely(false, () => nativeCancel(id)) : false
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
 
 export function clearLocalReminders() {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely(false, () => {
     const cancelled = nativeCancelAll()
     nativeDisableSync()
     return cancelled
   })
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
 
 export function requestLocalReminderPermissions() {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely({ notification: false, exact: false }, () => {
     const notification = hasLocalNotificationPermission() || requestLocalNotificationPermission()
     const exact = canScheduleExactLocalReminders() || openExactLocalReminderSettings()
     return { notification, exact }
   })
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return { notification: false, exact: false }
   // #endif
 }
 
 export function consumeLocalReminderRoute() {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely('', nativeConsumeLocalReminderRoute)
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return ''
+  // #endif
+}
+
+// Register once at launch. A notification tapped over an already visible
+// activity can resume a page without another application-level onShow.
+export function onNativeRouteResume(callback: () => void) {
+  // #ifdef APP-ANDROID
+  runNativeSafely(undefined, () => nativeOnRouteResume(callback))
   // #endif
 }

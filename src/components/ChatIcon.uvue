@@ -1,0 +1,100 @@
+<script setup lang="ts">
+defineProps<{ name: 'camera' | 'album' | 'mic' | 'send' | 'close' | 'spark' | 'down' | 'new' | 'delete' | 'stop' | 'copy' | 'add' | 'settings' }>()
+</script>
+<template>
+  <view class="glyph" :class="{ 'glyph-close': name === 'close' }" aria-hidden="true">
+    <template v-if="name === 'close' || name === 'add'">
+      <view class="stroke vertical" /><view class="stroke horizontal" />
+    </template>
+    <view v-else-if="name === 'down'" class="arrow-down" />
+    <template v-else-if="name === 'camera'">
+      <view class="camera-top" /><view class="camera-frame" /><view class="camera-lens" />
+    </template>
+    <template v-else-if="name === 'album'">
+      <view class="album"><view class="mountain" /></view>
+      <view class="stroke sun" />
+    </template>
+    <template v-else-if="name === 'mic'">
+      <view class="mic-body" /><view class="mic-base" /><view class="stroke mic-stand" />
+    </template>
+    <template v-else-if="name === 'send'">
+      <view class="stroke shaft" /><view class="arrow-up" />
+    </template>
+    <template v-else-if="name === 'new'">
+      <view class="new-base" /><view class="stroke new-top" /><view class="stroke new-right" />
+      <view class="stroke pen" />
+    </template>
+    <template v-else-if="name === 'copy'">
+      <view class="copy-back" /><view class="copy-front" />
+    </template>
+    <template v-else-if="name === 'delete'">
+      <view class="bin" /><view class="stroke bin-lid" /><view class="stroke bin-handle" />
+    </template>
+    <template v-else-if="name === 'spark'">
+      <text class="spark">✦</text><text class="spark-tiny">✦</text>
+    </template>
+    <template v-else-if="name === 'settings'">
+      <view class="stroke slider-top" /><view class="stroke slider-bottom" />
+      <view class="stroke knob-left" /><view class="stroke knob-right" />
+    </template>
+    <view v-else-if="name === 'stop'" class="stop-square" />
+  </view>
+</template>
+
+<style scoped>
+.glyph {
+  position: relative;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  --chat-ink: #504737;
+  /* #ifndef APP */
+  --chat-ink: currentColor;
+  /* #endif */
+}
+.glyph-close { transform: rotate(45deg); }
+.stroke {
+  position: absolute;
+  background-color: var(--chat-ink);
+  border-radius: 2px;
+}
+.vertical, .shaft { left: 10px; top: 3px; width: 2px; height: 16px; }
+.horizontal { left: 3px; top: 10px; width: 16px; height: 2px; }
+.arrow-down, .arrow-up { position: absolute; transform: rotate(45deg); }
+.arrow-down { left: 7px; top: 5px; width: 8px; height: 8px; border-right: 1.7px solid var(--chat-ink); border-bottom: 1.7px solid var(--chat-ink); }
+.arrow-up { left: 5.5px; top: 4px; width: 11px; height: 11px; border-left: 2px solid var(--chat-ink); border-top: 2px solid var(--chat-ink); }
+.camera-frame, .camera-top, .camera-lens, .album, .mountain, .mic-body, .mic-base,
+.new-base, .copy-front, .copy-back, .bin {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.8px solid var(--chat-ink);
+}
+.camera-top { width: 10px; height: 5px; left: 6px; top: 2px; border-bottom-width: 0; border-radius: 4px 4px 0 0; }
+.camera-frame { left: 1px; top: 5px; width: 20px; height: 15px; border-radius: 5px; }
+.camera-lens { left: 7px; top: 8.5px; width: 8px; height: 8px; border-radius: 4px; }
+.album { top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 5px; overflow: hidden; }
+.mountain { top: 8px; left: 2px; width: 10px; height: 10px; transform: rotate(45deg); border-radius: 3px; }
+.sun { width: 3px; height: 3px; top: 6px; right: 6px; }
+.mic-body { top: 1px; left: 7px; width: 8px; height: 13px; border-radius: 5px; }
+.mic-base { top: 9px; left: 3px; width: 16px; height: 8px; border-top-width: 0; border-radius: 0 0 9px 9px; }
+.mic-stand { top: 16px; left: 10px; height: 5px; width: 2px; }
+.new-base { left: 2px; top: 4px; width: 16px; height: 16px; border-right-width: 0; border-top-width: 0; border-radius: 0 0 0 4px; }
+.new-top { left: 2px; top: 4px; width: 7px; height: 1.8px; }
+.new-right { right: 4px; bottom: 2px; height: 7px; width: 1.8px; }
+.pen { transform: rotate(45deg); width: 2.5px; height: 14px; top: 0; left: 14px; }
+.copy-front { left: 2px; top: 6px; width: 14px; height: 15px; border-radius: 4px; }
+.copy-back { left: 7px; top: 1px; width: 13px; height: 15px; border-bottom-width: 0; border-left-width: 0; border-radius: 0 4px 0 0; }
+.bin { top: 7px; left: 5px; width: 12px; height: 14px; border-top-width: 0; border-radius: 0 0 3px 3px; }
+.bin-lid { left: 3px; top: 4px; width: 16px; height: 1.8px; }
+.bin-handle { top: 1px; left: 8px; width: 6px; height: 1.8px; }
+.spark, .spark-tiny { position: absolute; color: #996321; }
+.spark { left: 0; bottom: 0; font-size: 20px; line-height: 21px; }
+.spark-tiny { right: 0; top: 0; font-size: 10px; line-height: 11px; }
+.slider-top, .slider-bottom { left: 2px; width: 18px; height: 2px; }
+.slider-top { top: 6px; }
+.slider-bottom { top: 14px; }
+.knob-left, .knob-right { width: 3px; height: 8px; }
+.knob-left { top: 3px; left: 6px; }
+.knob-right { top: 11px; left: 13px; }
+.stop-square { position: absolute; left: 5px; top: 5px; width: 12px; height: 12px; background-color: #953e2e; border-radius: 3px; }
+</style>

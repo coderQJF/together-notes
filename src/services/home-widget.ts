@@ -1,7 +1,7 @@
 import { attachmentBase64, type Item } from './api'
 import { buildHomeWidgetNotes } from './home-widget-rules'
 
-// #ifdef APP-PLUS
+// #ifdef APP-ANDROID
 import {
   clearHomeWidgetNotes as nativeClearHomeWidgetNotes,
   cachedHomeWidgetImage as nativeCachedHomeWidgetImage,
@@ -20,9 +20,11 @@ function runNativeSafely<T>(fallback: T, action: () => T) {
 }
 
 let widgetSyncQueue = Promise.resolve(false)
+let widgetGeneration = 0
 
-async function performHomeWidgetSync(items: Item[]) {
-  // #ifdef APP-PLUS
+async function performHomeWidgetSync(items: Item[], generation: number) {
+  // #ifdef APP-ANDROID
+  if (generation !== widgetGeneration) return false
   try {
     const notes = buildHomeWidgetNotes(items)
     const nativeNotes: Array<Record<string, unknown>> = []
@@ -34,8 +36,10 @@ async function performHomeWidgetSync(items: Item[]) {
           try {
             const file = items.flatMap(item => item.attachments || []).find(file => file.id === image.id)
             const base64 = await attachmentBase64(file || { id: image.id, name: image.name, size: 0 })
+            if (generation !== widgetGeneration) return false
             key = runNativeSafely('', () => nativeCacheHomeWidgetImage(note.id, image.id, base64))
           } catch {
+            if (generation !== widgetGeneration) return false
             key = ''
           }
         }
@@ -48,7 +52,7 @@ async function performHomeWidgetSync(items: Item[]) {
     return false
   }
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
@@ -57,54 +61,56 @@ export function syncHomeWidgetNotes(items: Item[]) {
   // Native image caching and SharedPreferences replacement must stay ordered.
   // A save immediately followed by an index refresh used to let the older list
   // overwrite the newer one while its images were still downloading.
-  widgetSyncQueue = widgetSyncQueue.then(
-    () => performHomeWidgetSync(items),
-    () => performHomeWidgetSync(items),
-  )
+  const generation = widgetGeneration
+  const sync = () => performHomeWidgetSync(items, generation)
+  widgetSyncQueue = widgetSyncQueue.then(sync, sync)
   return widgetSyncQueue
 }
 
 export function clearHomeWidgetNotes() {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
+  // Invalidate old account downloads, including work queued before the switch.
+  widgetGeneration += 1
+  widgetSyncQueue = Promise.resolve(false)
   return runNativeSafely(false, nativeClearHomeWidgetNotes)
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
 
 export function requestHomeWidgetPin() {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely(false, nativeRequestHomeWidgetPin)
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
 
 export function isHomeWidgetPinSupported() {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely(false, nativeIsHomeWidgetPinSupported)
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
 
 export function selectHomeWidgetNote(noteId: string) {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely(false, () => nativeSelectHomeWidgetNote(noteId))
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return false
   // #endif
 }
 
 export function consumeHomeWidgetRoute() {
-  // #ifdef APP-PLUS
+  // #ifdef APP-ANDROID
   return runNativeSafely('', nativeConsumeHomeWidgetRoute)
   // #endif
-  // #ifndef APP-PLUS
+  // #ifndef APP-ANDROID
   return ''
   // #endif
 }

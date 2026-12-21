@@ -13,11 +13,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.HashSet
+import java.util.concurrent.atomic.AtomicReference
 
 private const val PREFS_NAME = "together_local_reminders"
 private const val INDEX_KEY = "scheduled_ids"
@@ -26,6 +28,7 @@ private const val CHANNEL_ID = "together_reminders"
 private const val CHANNEL_NAME = "小记提醒"
 private const val EXTRA_ID = "reminder_id"
 private const val EXTRA_ROUTE = "local_reminder_route"
+private val pendingRoute = AtomicReference("")
 private const val DAY_MS = 24L * 60L * 60L * 1000L
 private const val SYNC_INTERVAL_MS = 15L * 60L * 1000L
 private const val SYNC_API_KEY = "sync_api_base"
@@ -167,6 +170,7 @@ object LocalReminderNative {
     @JvmStatic
     fun requestNotificationPermission(activity: Activity): Boolean {
         if (Build.VERSION.SDK_INT < 33 || hasNotificationPermission(activity)) return true
+        if (activity.isFinishing || activity.isDestroyed) return false
         activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 42031)
         return false
     }
@@ -182,6 +186,7 @@ object LocalReminderNative {
     fun openExactAlarmSettings(activity: Activity): Boolean {
         return try {
             if (canScheduleExact(activity)) return true
+            if (activity.isFinishing || activity.isDestroyed) return false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 activity.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
                     data = Uri.parse("package:${activity.packageName}")
@@ -194,10 +199,14 @@ object LocalReminderNative {
     }
 
     @JvmStatic
+    fun takePendingRoute(): String = pendingRoute.getAndSet("")
+
+    @JvmStatic
     fun consumeRoute(activity: Activity): String {
+        // Before 1.0 the PendingIntent targeted the launcher directly.
         val route = activity.intent?.getStringExtra(EXTRA_ROUTE).orEmpty().take(500)
         if (route.isNotBlank()) activity.intent?.removeExtra(EXTRA_ROUTE)
-        return route
+        return takePendingRoute().ifBlank { route }
     }
 
     internal fun rescheduleAll(context: Context) {
@@ -226,6 +235,7 @@ object LocalReminderNative {
         val base = prefs.getString(SYNC_API_KEY, "").orEmpty()
         val token = prefs.getString(SYNC_TOKEN_KEY, "").orEmpty()
         if (base.isBlank() || token.isBlank()) return
+        fun stillActive() = prefs.getString(SYNC_API_KEY, "") == base && prefs.getString(SYNC_TOKEN_KEY, "") == token
         var connection: HttpURLConnection? = null
         try {
             connection = URL("$base/reminders/sync").openConnection() as HttpURLConnection
@@ -235,10 +245,16 @@ object LocalReminderNative {
             connection.setRequestProperty("Authorization", "Bearer $token")
             connection.setRequestProperty("Accept", "application/json")
             val status = connection.responseCode
-            if (status == 401) { disableSync(context); return }
+            if (status == 401) {
+                if (stillActive()) disableSync(context)
+                return
+            }
             if (status !in 200..299) return
             val payload = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val reminders = JSONObject(payload).optJSONArray("reminders") ?: return
+            // A background request from the previous account can finish after
+            // a logout or after offline edits have suspended server sync.
+            if (!stillActive()) return
             val existingIds = HashSet(prefs.getStringSet(INDEX_KEY, emptySet()) ?: emptySet())
             existingIds.filterNot { it.startsWith("stock-message:") }.forEach { id ->
                 cancelAlarm(context, id)
@@ -346,21 +362,27 @@ object LocalReminderNative {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             })
         }
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_ROUTE, record.route)
-            putExtra(EXTRA_ID, record.id)
-        }
-        val contentIntent = launchIntent?.let {
-            PendingIntent.getActivity(
+        val contentIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launcher ->
+            // Keep the existing Vapor page stack. The final intent receives
+            // the route even when the launcher is already running.
+            val detail = Intent(context, ReminderRouteActivity::class.java).apply {
+                data = Uri.parse("together-notes://reminder/${Uri.encode(record.id)}")
+                putExtra(EXTRA_ROUTE, record.route)
+            }
+            PendingIntent.getActivities(
                 context,
                 record.id.hashCode(),
-                it,
+                arrayOf(launcher, detail),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
         val body = record.content.ifBlank { "这是你设置的提醒" }
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, CHANNEL_ID) else Notification.Builder(context)
+        @Suppress("DEPRECATION")
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, CHANNEL_ID)
+        } else {
+            Notification.Builder(context).setDefaults(Notification.DEFAULT_ALL)
+        }
         builder
             .setSmallIcon(context.applicationInfo.icon)
             .setContentTitle(record.title.ifBlank { "小记提醒" })
@@ -371,9 +393,16 @@ object LocalReminderNative {
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_REMINDER)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setDefaults(Notification.DEFAULT_ALL)
         if (contentIntent != null) builder.setContentIntent(contentIntent)
         manager.notify(record.id.hashCode() and Int.MAX_VALUE, builder.build())
+    }
+}
+
+class ReminderRouteActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        pendingRoute.set(intent.getStringExtra(EXTRA_ROUTE).orEmpty().take(500))
+        finish()
     }
 }
 
