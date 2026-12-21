@@ -59,6 +59,33 @@ test('Android text, line limits, grid widths and icon layout have native equival
   assert.doesNotMatch(result,/display:grid|grid-template-columns|-webkit-line-clamp/)
 })
 
+test('native buttons keep composed icons, disabled guards and platform authorization', () => {
+  const sample = '<template><view><button class="send" :disabled="busy" @click.stop="save"><image src="/static/icon.png"/>保存</button>' +
+    '<button open-type="agreePrivacyAuthorization">同意</button></view></template><style scoped>.send{color:#fff9e9}</style>'
+  const android = adaptView(sample,'controls.uvue','app')
+  assert.match(android, /<view role="button"[^>]*tn-control[^>]*:aria-disabled="busy"[^>]*@click.stop="!\(busy\) && \(save\(\$event\)\)">/)
+  assert.match(android, /<image [^>]*\/><text [^>]*tn-control-label[^>]*>保存<\/text>/)
+  assert.match(android, /<button [^>]*open-type="agreePrivacyAuthorization">同意<\/button>/)
+  assert.doesNotMatch(android, /\.tn-text\{[^}]*font-size/)
+  assert.match(adaptView(sample,'controls.uvue','h5'), /<button [^>]*:disabled="busy" @click.stop="save">/)
+})
+
+test('Android subpages keep their safe-area header outside the scrolling content', () => {
+  for (const name of ['detail','editor','news','news-detail','sports','match-detail','library','games','comics','legal','us','inbox','pair']) {
+    const file = 'src/pages/'+name+'/'+name+'.uvue'
+    const android = adaptView(read(file),file,'app')
+    assert.match(android, /<SubpageHeader\b[^]*?\/>\s*<scroll-view class="tn-page-scroll" direction="vertical"/, name)
+    assert.match(android, /\.tn-page\{width:100%;min-width:0;min-height:0;flex:1/, name)
+    assert.equal(android.split('class="tn-page-scroll"').length,2,name)
+  }
+  for (const name of ['ai-chat','water','reader','index','privacy']) {
+    const file = 'src/pages/'+name+'/'+name+'.uvue'
+    const android = adaptView(read(file),file,'app')
+    assert.doesNotMatch(android, /class="tn-page-scroll"/, name)
+    if (name !== 'reader') assert.match(android, /<scroll-view [^>]*direction="vertical"/, name)
+  }
+})
+
 test('Android initializes background work only after privacy authorization', () => {
   const app = read('src/App.uvue')
   assert.match(app,/uni\.\$once\('notes:privacy-ready', activate\)/)

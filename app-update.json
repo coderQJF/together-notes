@@ -1,7 +1,7 @@
 {
-  "nativeMinVersion": "1.1.0",
+  "nativeMinVersion": "1.2.0",
   "nativeRuntimeVersion": "5.39",
   "compilerRuleVersion": 2,
-  "releaseNotes": "修复安卓启动时闪退的问题。请直接覆盖安装完整 APK，保留本机数据。",
+  "releaseNotes": "修复安卓页面右侧裁切、图标缺失和按钮文字错位，优化小屏滚动与阅读体验。请直接覆盖安装完整 APK，保留本机数据。",
   "mandatory": false
 }

@@ -747,7 +747,8 @@ try {
         if (!submitResult.result.value) throw new Error('Could not submit AI question')
         await waitForText(page, screen.answered, 15000)
       }
-      await wait(120)
+      // Let the shared tab indicator finish its 500 ms transition before measuring.
+      await wait(screen.click ? 560 : 120)
 
       if (screen.name === 'index-us' || screen.name === 'guest-us') {
         const recommendation = await page.call('Runtime.evaluate', { expression: `(() => {const card=document.querySelector('.recommend-card');const button=card?.querySelector('.recommend-button');return {cards:document.querySelectorAll('.recommend-card').length,width:button?.getBoundingClientRect().width,height:button?.getBoundingClientRect().height}})()`,returnByValue:true })
@@ -785,6 +786,9 @@ try {
         })()`,
         returnByValue: true,
       })
+      // A clipped row can hide a button without changing document.scrollWidth.
+      const clipped = audit.result.value.overflow.filter(item => item.text && /\b(?:tn-text|uni-button)\b/.test(item.cls))
+      if (clipped.length) throw new Error('Clipped text or controls on ' + screen.name + ': ' + JSON.stringify(clipped))
       const metrics = await page.call('Page.getLayoutMetrics')
       const height = Math.min(5000, Math.max(844, Math.ceil(metrics.cssContentSize.height)))
       const shot = await page.call('Page.captureScreenshot', {

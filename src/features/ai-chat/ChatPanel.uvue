@@ -92,7 +92,7 @@ function date(value: number) {
         <text>{{ panel === 'history' ? '对话历史' : '模型设置' }}</text>
         <button aria-label="关闭" :disabled="pending" @click="close"><ChatIcon name="close"/></button>
       </view>
-      <scroll-view class="scroll" scroll-y>
+      <scroll-view class="scroll" scroll-y direction="vertical">
         <view v-if="panel === 'models'" class="inner">
           <view class="row field"><text>OpenAI API Key</text><button v-if="config.configured" class="danger" :disabled="pending" @click="removeKey">移除密钥</button></view>
           <input v-model="key" password aria-label="API Key" :maxlength="1024" :placeholder="config.configured ? '已保存，留空保持不变' : '输入自己的 sk-… 密钥'" />
@@ -103,14 +103,16 @@ function date(value: number) {
           <input v-model="model" aria-label="模型名称" :maxlength="82" placeholder="例如 gpt-5.4-mini" />
           <text class="note">{{ config.configured ? '可点选下方模型或手填名称。输入 5.4 会补全为 gpt-5.4，实际权限以账号为准。' : '保存密钥后，再打开这里可查看账号的可用模型。' }}</text>
           <view v-if="choices.length" class="choices">
-            <button v-for="name in choices" :key="name" :class="{chosen: model === name}" @click="model = name">{{ name }}</button>
+            <button v-for="name in choices" :key="name" class="choice" :class="{chosen: model === name}" @click="model = name">
+              <text class="choice-name">{{ name }}</text>
+            </button>
           </view>
         </view>
         <view v-else class="inner">
           <text class="note">仅自己可见，保留文字和生成图片，不保留上传原图。</text>
           <view v-for="t in threads" :key="t.id" class="row item">
             <button class="title" :class="{current:activeId === t.id}" :disabled="pending" @click="openThread(t.id)">
-              <text>{{ t.title }}</text><text class="time">{{ date(t.updatedAt) }}</text>
+              <text class="thread-name" max-lines="1">{{ t.title }}</text><text class="time">{{ date(t.updatedAt) }}</text>
             </button>
             <button aria-label="删除对话" :disabled="pending" @click="removeThread(t.id)"><ChatIcon name="delete"/></button>
           </view>
@@ -127,26 +129,37 @@ function date(value: number) {
 </template>
 <style scoped>
 .veil{position:fixed;z-index:101;inset:0;background:rgba(41,35,23,.35);display:flex;flex-direction:row;align-items:flex-end;justify-content:center}
-.sheet{background:#fffdf9;display:flex;flex-direction:column;border-radius:26px 26px 0 0;width:100%;max-width:520px;max-height:84vh;padding:10px 20px calc(16px + env(safe-area-inset-bottom));color:#453e33;box-shadow:0 10px 40px #41320c16}
+.sheet{background:#fffdf9;display:flex;flex-direction:column;border-radius:26px 26px 0 0;width:100%;max-width:520px;box-sizing:border-box;min-width:0;padding:10px 20px 16px;color:#453e33;box-shadow:0 10px 40px #41320c16}
+/* #ifndef APP */
+.sheet{max-height:84vh;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+/* #endif */
+/* #ifdef APP */
+.sheet{height:84%;padding-bottom:calc(16px + var(--uni-safe-area-inset-bottom))}
+/* #endif */
 .row{display:flex;flex-direction:row;align-items:center;justify-content:space-between}
 .head{font-size:18px;font-weight:700;flex:none}
-button{display:flex;flex-direction:row;align-items:center;justify-content:center;font-size:14px;min-width:44px;min-height:44px;background:none;color:#746854;padding:0;margin:0}
+button{display:flex;flex-direction:row;align-items:center;justify-content:center;font-size:14px;min-width:44px;min-height:44px;background-color:transparent;color:#746854;padding:0;margin:0;border:0}
+button::after{border:0}
 .scroll{flex:1 1 auto;min-height:0;max-height:54vh}
+/* #ifdef APP */
+.scroll{height:0;flex:1}
+/* #endif */
 .inner{padding:2px 0 8px}
 .field{min-height:44px;font-size:14px;font-weight:600}
 .field button{font-weight:400;font-size:13px}
 .field .danger,.error{color:#a64536}
 .error{font-size:13px;padding:6px 0;line-height:1.6}
-input{display:block;width:100%;height:46px;border:1px solid #e9e3d9;background:white;padding:0 12px;border-radius:13px;color:#352f27}
+input{display:block;width:100%;box-sizing:border-box;height:46px;border:1px solid #e9e3d9;background:white;padding:0 12px;border-radius:13px;color:#352f27}
 .note{display:block;font-size:12px;line-height:1.7;color:#7e7363;margin:7px 0}
 .bottom{flex:none;border-top:1px solid #ece6dc;padding-top:3px}
 .primary{background:#f7e7ad;color:#403725;font-weight:600;border-radius:15px;width:100%;font-size:16px}
-.choices{display:flex;flex-direction:row;flex-wrap:wrap;gap:6px}
-.choices button{background:#f4f1e9;border-radius:12px;font-size:13px;max-width:100%;word-break:break-all;padding:0 12px}
-.choices .chosen{background:#f7e7ad;color:#493d26;font-weight:600}
+.choices{display:flex;flex-direction:column}
+.choice{justify-content:flex-start;background-color:#f4f1e9;border-radius:12px;box-sizing:border-box;padding:6px 12px;margin-bottom:6px}
+.choice-name{flex:1;min-width:0;color:#494032;font-size:13px;line-height:20px;text-align:left;word-break:break-all;white-space:normal}
+.chosen{background-color:#f7e7ad}
 .item{border-bottom:1px solid #eee9df}
 .title{min-width:0;flex:1;flex-direction:column;align-items:stretch;padding:12px 0;text-align:left;font-size:16px;color:#40372a}
-.title text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thread-name,.time{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .current{font-weight:700;color:#92671d}
 .time{color:#8c8172;font-size:12px;font-weight:400}
 .empty{padding:48px 0 70px;text-align:center;color:#807769}

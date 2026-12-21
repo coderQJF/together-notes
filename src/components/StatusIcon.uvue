@@ -16,11 +16,11 @@ withDefaults(defineProps<{ checked?: boolean; label?: string; size?: 'default' |
 </template>
 
 <style scoped>
-.status-icon { display: flex;flex-direction:row; align-items: center; justify-content: center; width: 20px; height: 20px; flex: 0 0 20px; border: 1.8px solid #a4873e; border-radius: 10px; box-sizing: border-box; }
+.status-icon { display: flex; flex-direction: row; align-items: center; justify-content: center; align-self: center; width: 20px; height: 20px; flex-shrink: 0; flex-basis: 20px; border: 1.8px solid #a4873e; border-radius: 10px; box-sizing: border-box; }
 .status-large { width: 26px; height: 26px; flex-basis: 26px; border-width: 2px; border-color: #9c9487; border-radius: 13px; }
 .status-checked { background-color: #f7e7ad; }
 .large-checked { border-color: #b8953d; background-color: #f7e7ad; }
 .status-outline { border-color: #494032; background-color: transparent; }
-.check-mark { width: 5px; height: 9px; border-right: 1.8px solid #494032; border-bottom: 1.8px solid #494032; transform: translateY(-1px) rotate(45deg); }
+.check-mark { width: 5px; height: 9px; flex-shrink: 0; box-sizing: border-box; border-right: 1.8px solid #494032; border-bottom: 1.8px solid #494032; transform: translateY(-1px) rotate(45deg); }
 .check-mark-large { width: 6px; height: 10px; border-right-width: 2px; border-bottom-width: 2px; }
 </style>

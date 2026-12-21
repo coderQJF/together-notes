@@ -10,6 +10,8 @@ const props = withDefaults(defineProps<{
   position: number
   fontSize: number
   lineHeight: number
+  backgroundColor: string
+  dark: boolean
   blocked?: boolean
   legacyScrollTop?: number
 }>(), { chapterTitle: '', blocked: false, legacyScrollTop: 0 })
@@ -47,16 +49,18 @@ const pageLayout = computed(() => {
 })
 const pages = computed(() => paginateReaderText(props.content, pageLayout.value))
 const visiblePage = computed(() => pages.value[pageIndex.value] || pages.value[0])
-const copyStyle = computed(() => ({ fontSize: `${props.fontSize}px`, lineHeight: `${props.fontSize * props.lineHeight}px` }))
-const titleStyle = computed(() => ({ fontSize: `${props.fontSize * 1.15}px`, lineHeight: `${props.fontSize * 1.15 * 1.5}px`, paddingBottom: `${props.fontSize * .9}px` }))
+const ink = computed(() => props.dark ? '#c9c7bf' : '#3e382d')
+const copyStyle = computed(() => ({ color: ink.value, fontSize: `${props.fontSize}px`, lineHeight: `${props.fontSize * props.lineHeight}px` }))
+const titleStyle = computed(() => ({ color: ink.value, fontSize: `${props.fontSize * 1.15}px`, lineHeight: `${props.fontSize * 1.15 * 1.5}px`, paddingBottom: `${props.fontSize * .9}px` }))
 const readyToRead = computed(() => layout.value.width > 0 && layout.value.height > 0)
 const animating = computed(() => turnState.value === 'settling' || turnState.value === 'rebounding')
 
 function pageForSheet(id: ReaderSheetId) { return pages.value[sheets.value.pages[id]] || pages.value[0] }
 
 function sheetStyle(id: ReaderSheetId) {
-  if (id !== sheets.value.active) return { transform: 'translateX(0px)', transition: 'none' }
+  if (id !== sheets.value.active) return { backgroundColor: props.backgroundColor, transform: 'translateX(0px)', transition: 'none' }
   return {
+    backgroundColor: props.backgroundColor,
     transform: `translateX(${dragX.value}px)`,
     transition: animating.value ? `transform ${transitionMs.value}ms cubic-bezier(.22,.7,.2,1)` : 'none',
   }
@@ -291,7 +295,7 @@ defineExpose({ turn, measureViewport, resize })
 </script>
 
 <template>
-  <view class="reader-pager" :data-turn-state="turnState" :data-active-sheet="sheets.active" @click="tap" @touchstart="onTouchStart" @touchmove.stop.prevent="onTouchMove" @touchend="onTouchEnd" @touchcancel="cancelTouch">
+  <view class="reader-pager" :style="{ backgroundColor }" :data-turn-state="turnState" :data-active-sheet="sheets.active" @click="tap" @touchstart="onTouchStart" @touchmove.stop.prevent="onTouchMove" @touchend="onTouchEnd" @touchcancel="cancelTouch">
     <view v-for="id in sheetIds" :key="id" :id="`reader-sheet-${id}`" class="reader-leaf" :class="{ 'reader-leaf-current': id === sheets.active, 'reader-leaf-preview': id !== sheets.active, 'leaf-moving': id === sheets.active && turnState !== 'idle', 'leaf-previous': id === sheets.active && turnDirection < 0, 'leaf-ready': id === sheets.active || turnState !== 'idle' }" :style="sheetStyle(id)" :data-sheet="id" :data-sheet-page="sheets.pages[id] + 1" :data-page="sheets.pages[id] + 1" :data-pages="pages.length" :data-start="pageForSheet(id).start" :data-end="pageForSheet(id).end" :aria-hidden="id !== sheets.active" @transitionend="onTransitionEnd(id, $event)">
       <view class="pager-header"><slot name="header" :index="sheets.pages[id]" :count="pages.length" /></view>
       <view class="reader-page-viewport reader-copy">
@@ -301,7 +305,7 @@ defineExpose({ turn, measureViewport, resize })
         </template>
         <slot v-else />
       </view>
-      <view class="pager-footer"><text class="page-counter">{{ sheets.pages[id] + 1 }} / {{ pages.length }} 页</text></view>
+      <view class="pager-footer"><text class="page-counter" :class="{ 'night-counter': dark }">{{ sheets.pages[id] + 1 }} / {{ pages.length }} 页</text></view>
       <view class="page-curl-shade" />
     </view>
     <text class="reader-title-measure reader-copy" :style="{ ...titleStyle, width: `${layout.width}px` }" aria-hidden="true">{{ chapterTitle }}</text>
@@ -313,11 +317,12 @@ defineExpose({ turn, measureViewport, resize })
 .reader-pager{position:relative;width:100%;height:100%;min-height:0;overflow:hidden;perspective:1400px;touch-action:none;overscroll-behavior:none;background:var(--reader-background,#faf8f2);background-image:var(--reader-texture,none)}.pager-header{flex:0 0 auto;padding-bottom:18px}.reader-page-viewport{position:relative;min-height:0;flex:1;overflow:hidden;touch-action:none;contain:layout paint}.reader-leaf{position:absolute;z-index:2;top:0;right:0;bottom:0;left:0;display:flex;flex-direction:column;padding:14px calc(24px + env(safe-area-inset-right)) 12px calc(24px + env(safe-area-inset-left));box-sizing:border-box;overflow:hidden;backface-visibility:hidden;background:var(--reader-background,#faf8f2);background-image:var(--reader-texture,none);color:var(--reader-text,#3e382d);transform-origin:left center;will-change:transform}.reader-copy{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;letter-spacing:.4px}.reader-line{display:block;max-width:100%;overflow:visible;white-space:pre;word-break:normal}.reader-chapter-title,.reader-title-measure{display:block;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;font-weight:700}.reader-title-measure{position:fixed;top:-10000px;left:0;pointer-events:none;visibility:hidden}.reader-leaf-preview{z-index:1}.reader-leaf.leaf-moving{box-shadow:12px 0 22px rgba(30,24,18,.18)}.reader-leaf.leaf-previous{transform-origin:right center}.reader-leaf.leaf-moving.leaf-previous{box-shadow:-12px 0 22px rgba(30,24,18,.18)}.page-curl-shade{position:absolute;top:0;right:0;bottom:0;width:26px;pointer-events:none;opacity:0;background:linear-gradient(90deg,transparent,rgba(73,64,50,.06) 40%,rgba(73,64,50,.16) 80%,rgba(255,255,255,.15));border-right:1px solid rgba(73,64,50,.12)}.leaf-moving .page-curl-shade{opacity:1}.leaf-previous .page-curl-shade{right:auto;left:0;transform:scaleX(-1)}.pager-footer{display:flex;flex-direction:row;min-height:22px;flex:0 0 22px;align-items:flex-end;justify-content:flex-end;color:var(--reader-muted,#8a7b61);font-size:10px;line-height:18px}.page-counter{flex:0 0 auto;white-space:nowrap}.reader-measure{position:fixed;left:-100px;top:-100px;width:1px;height:1px;opacity:0;pointer-events:none}@media(max-width:360px){.reader-leaf{padding-left:calc(20px + env(safe-area-inset-left));padding-right:calc(20px + env(safe-area-inset-right))}}@media(prefers-reduced-motion:reduce){.reader-leaf.leaf-moving{transition-duration:1ms!important}}
 
 /* #ifdef APP */
-.reader-leaf { background-color: var(--reader-background, #faf8f2); }
-.reader-line { flex-shrink: 0; color: var(--reader-text, #3e382d); letter-spacing: 0.4px; white-space: nowrap; }
-.reader-chapter-title, .reader-title-measure { color: var(--reader-text, #3e382d); flex-shrink: 0; }
+.reader-leaf { padding: 14px 20px 12px; }
+.reader-line { flex-shrink: 0; letter-spacing: 0.4px; white-space: nowrap; }
+.reader-chapter-title, .reader-title-measure { flex-shrink: 0; }
 .pager-footer { flex-direction: row; }
-.page-counter { color: var(--reader-muted, #8a7b61); font-size: 10px; line-height: 18px; }
+.page-counter { color: #887b65; font-size: 10px; line-height: 18px; }
 .reader-title-measure { opacity: 0; }
 /* #endif */
+.night-counter { color: #a19e93; }
 </style>

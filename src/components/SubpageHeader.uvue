@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 
-const props = withDefaults(defineProps<{ label?: string; fallback?: string; actionLabel?: string; actionDisabled?: boolean; actionAppearance?: 'plain' | 'badge'; actionOpenType?: 'share' }>(), {
+const props = withDefaults(defineProps<{ label?: string; fallback?: string; actionLabel?: string; actionDisabled?: boolean; actionAppearance?: 'plain' | 'badge'; actionOpenType?: 'share'; dark?: boolean; backgroundColor?: string }>(), {
   label: '',
   fallback: '/pages/index/index',
   actionLabel: '',
   actionDisabled: false,
   actionAppearance: 'plain',
+  dark: false,
+  backgroundColor: '',
 })
 const emit = defineEmits<{ action: [] }>()
 
@@ -17,7 +19,7 @@ function syncHeaderLayout() {
   // #ifdef APP-ANDROID
   try {
     const windowInfo = typeof uni.getWindowInfo === 'function' ? uni.getWindowInfo() : uni.getSystemInfoSync()
-    const statusBarHeight = Math.max(0, Number(windowInfo.statusBarHeight) || 0)
+    const statusBarHeight = Math.max(0, Number(windowInfo.statusBarHeight) || 0, windowInfo.safeAreaInsets?.top || 0)
     headerStyle.value = {
       paddingTop: `${statusBarHeight}px`,
       minHeight: `${statusBarHeight + 44}px`,
@@ -53,13 +55,13 @@ syncHeaderLayout()
 onMounted(() => {
   nextTick(syncHeaderLayout)
   layoutTimer = setTimeout(syncHeaderLayout, 80)
-  // #ifdef MP-WEIXIN
+  // #ifdef MP-WEIXIN || APP-ANDROID
   if (typeof uni.onWindowResize === 'function') uni.onWindowResize(syncHeaderLayout)
   // #endif
 })
 onUnmounted(() => {
   clearTimeout(layoutTimer)
-  // #ifdef MP-WEIXIN
+  // #ifdef MP-WEIXIN || APP-ANDROID
   if (typeof uni.offWindowResize === 'function') uni.offWindowResize(syncHeaderLayout)
   // #endif
 })
@@ -75,26 +77,44 @@ function goBack() {
 </script>
 
 <template>
-  <view class="subpage-header" :style="headerStyle">
+  <view class="subpage-header" :class="{ 'dark-header': dark }" :style="backgroundColor ? { ...headerStyle, backgroundColor } : headerStyle">
     <button class="back" aria-label="返回上一页" @click="goBack">
       <view class="back-icon" />
-      <text>返回</text>
+      <text class="back-label">返回</text>
     </button>
     <view class="header-trailing">
-      <button v-if="actionLabel" :aria-label="actionLabel" class="header-action" :class="{'header-action-badge':actionAppearance==='badge'}" :open-type="actionOpenType" :disabled="actionDisabled" @click.stop="emit('action')"><text class="header-action-label">{{ actionLabel }}</text></button>
-      <text v-if="label" class="page-mark">{{ label }}</text>
+      <!-- #ifdef MP-WEIXIN -->
+      <button v-if="actionLabel" :aria-label="actionLabel" class="header-action" :open-type="actionOpenType" :disabled="actionDisabled" @click.stop="emit('action')">
+        <text class="header-action-label" :class="{ 'header-action-badge': actionAppearance === 'badge' }">{{ actionLabel }}</text>
+      </button>
+      <!-- #endif -->
+      <!-- #ifndef MP-WEIXIN -->
+      <button v-if="actionLabel" :aria-label="actionLabel" class="header-action" :disabled="actionDisabled" @click.stop="emit('action')">
+        <text class="header-action-label" :class="{ 'header-action-badge': actionAppearance === 'badge' }">{{ actionLabel }}</text>
+      </button>
+      <!-- #endif -->
+      <view v-if="label" class="page-mark">
+        <text class="page-label" max-lines="1">{{ label }}</text>
+      </view>
     </view>
   </view>
 </template>
 
 <style scoped>
-.header-action.header-action-badge{min-width:44px;padding:0}.header-action-badge .header-action-label{display:block;min-height:28px;padding:0 11px;border-radius:9px;background:var(--subpage-badge-background,#f7e7ad);color:var(--subpage-badge-text,#494032);line-height:28px}
-.subpage-header{position:sticky;z-index:20;top:0;display:flex;flex-direction:row;align-items:center;justify-content:space-between;min-height:calc(44px + var(--status-bar-height,0px));padding-top:var(--status-bar-height,0px);margin-bottom:12px;background:var(--subpage-background,#faf8f2);box-sizing:border-box}
-.back{display:inline-flex;flex-direction:row;flex:0 0 auto;align-items:center;gap:7px;width:auto;min-width:44px;height:44px;min-height:44px;margin:0;padding:0;border:0;background:transparent;color:var(--subpage-muted,#786d5b);font-size:15px;line-height:1.4}
-.back::after{border:0}
-.back-icon{width:10px;height:10px;margin-left:3px;border-left:1.7px solid currentColor;border-bottom:1.7px solid currentColor;transform:rotate(45deg)}
-.header-trailing{display:flex;flex-direction:row;align-items:center;justify-content:flex-end;gap:6px;min-width:0;max-width:calc(100% - 76px)}
-.header-action{display:inline-flex;flex-direction:row;flex:0 0 auto;align-items:center;justify-content:center;width:auto;height:44px;min-height:44px;margin:0;padding:0 8px;border:0;background:transparent;color:var(--subpage-muted,#786d5b);font-size:12px;line-height:1;white-space:nowrap}.header-action::after{border:0}.header-action[disabled]{opacity:.45}
-.page-mark{display:block;min-width:0;min-height:28px;max-width:100%;padding:0 11px;overflow:hidden;border-radius:9px;background:var(--subpage-badge-background,#f7e7ad);color:var(--subpage-badge-text,#494032);font-size:12px;line-height:28px;text-overflow:ellipsis;white-space:nowrap}
-@media(max-width:360px){.header-trailing{gap:2px}.header-action{padding-left:5px;padding-right:5px}.page-mark{padding-left:9px;padding-right:9px}}
+.subpage-header{position:sticky;z-index:20;top:0;display:flex;flex-direction:row;align-items:center;align-self:stretch;flex-shrink:0;min-width:0;min-height:calc(44px + var(--status-bar-height,0px));padding-top:var(--status-bar-height,0px);margin-bottom:12px;background-color:var(--subpage-background,#faf8f2);box-sizing:border-box}
+.back,.header-action{display:flex;flex-direction:row;flex-shrink:0;align-items:center;justify-content:center;width:auto;min-width:44px;height:44px;min-height:44px;margin:0;padding:0;border:0;background-color:transparent}
+.back::after,.header-action::after{border:0}
+.back-icon{width:10px;height:10px;margin-left:3px;margin-right:7px;border-left:2px solid var(--subpage-muted,#786d5b);border-bottom:2px solid var(--subpage-muted,#786d5b);transform:rotate(45deg)}
+.back-label{font-size:15px;line-height:22px;color:var(--subpage-muted,#786d5b)}
+.header-trailing{display:flex;flex-direction:row;align-items:center;justify-content:flex-end;flex:1;min-width:0;margin-left:6px}
+.header-action[disabled]{opacity:.45}
+.header-action-label{display:block;padding:0 8px;color:var(--subpage-muted,#786d5b);font-size:12px;line-height:28px;white-space:nowrap}
+.header-action-badge,.page-mark{padding:0 11px;border-radius:9px;background-color:var(--subpage-badge-background,#f7e7ad);color:var(--subpage-badge-text,#494032)}
+.page-mark{display:flex;flex-direction:row;align-items:center;justify-content:center;flex-shrink:1;min-width:0;height:28px;overflow:hidden;box-sizing:border-box}
+.page-label{flex-shrink:1;min-width:0;overflow:hidden;text-align:center;font-size:12px;line-height:18px;color:var(--subpage-badge-text,#494032);white-space:nowrap;text-overflow:ellipsis}
+.dark-header .back-icon{border-color:#a19e93}
+.dark-header .back-label,.dark-header .header-action-label{color:#a19e93}
+.dark-header .page-mark,.dark-header .header-action-badge{background-color:#424234;color:#e5d29a}
+.dark-header .page-label{color:#e5d29a}
+@media(max-width:360px){.header-action-label{padding-left:5px;padding-right:5px}.header-action-badge,.page-mark{padding-left:9px;padding-right:9px}}
 </style>

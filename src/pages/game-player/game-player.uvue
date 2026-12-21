@@ -1,5 +1,9 @@
 <template>
   <view class="player-page">
+    <view v-if="missingGame" class="native-launch-state">
+      <text class="launch-copy">这款游戏暂时不可用</text>
+      <button class="return-button" @click="returnToGames">返回游戏列表</button>
+    </view>
     <!-- #ifdef APP-ANDROID -->
     <view v-if="game?.runtime === 'local-gba'" class="native-launch-state">
       <view class="spinner" aria-hidden="true" />
@@ -29,17 +33,26 @@ import { consumeNativeGbaClosed, openNativeGba } from '@/uni_modules/together-na
 // #endif
 
 const game = ref<GameDefinition | null>(null)
+const missingGame = ref(false)
 const localRom = ref<StoredCloudGbaRom | null>(null)
 const playerRef = ref<InstanceType<typeof WebGamePlayer> | null>(null)
 let launchTimer: ReturnType<typeof setTimeout> | undefined
 let nativeSessionId = ''
 let nativeClosePoll: ReturnType<typeof setInterval> | null = null
 
+function returnToGames() {
+  if (getCurrentPages().length > 1) uni.navigateBack()
+  else uni.redirectTo({ url: '/pages/games/games' })
+}
+
 onLoad((options) => {
   const selected = findGame(String(options?.id || ''))
   if (!selected) {
-    uni.showToast({ title: '游戏不存在', icon: 'none' })
-    uni.navigateBack()
+    missingGame.value = true
+    if (getCurrentPages().length > 1) {
+      uni.showToast({ title: '游戏不存在', icon: 'none' })
+      returnToGames()
+    }
     return
   }
 
@@ -105,7 +118,7 @@ onUnload(() => {
 
 .native-launch-state {
   display: flex;
-  min-height: 100vh;
+  flex: 1;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -115,6 +128,7 @@ onUnload(() => {
 }
 
 .launch-copy { color: #fff; font-size: 15px; }
+.return-button { min-height: 44px; padding: 0 20px; border-radius: 16px; background-color: #f7e7ad; color: #494032; font-size: 14px; }
 
 .spinner {
   width: 28px;

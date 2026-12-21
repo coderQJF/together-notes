@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import WebSocket from 'ws'
 import { createApp } from '../server/index.mjs'
@@ -8,7 +9,7 @@ import { parseNovelChapters, NOVEL_PARSER_VERSION } from '../server/novel-chapte
 // Reader routes are App-only. Expose them only in this isolated browser build.
 const output = resolve('artifacts/reader-audit')
 await mkdir(output, { recursive: true })
-const publicDir = process.env.QA_READER_PUBLIC_DIR || resolve('dist/qa/reader')
+const publicDir = resolve(process.env.QA_READER_PUBLIC_DIR || 'dist/qa/reader')
 if (!process.env.QA_READER_PUBLIC_DIR) await new Promise((done, reject) => {
   const build = spawn(process.execPath, [resolve('scripts/vapor.mjs'), 'build', 'h5'], {
     windowsHide: true, stdio: 'inherit',
@@ -33,7 +34,8 @@ const insertNovel = app.db.prepare('INSERT INTO novels(id,title,author,filename,
 const cacheContent = ['一', '二', '三', '四', '五', '六'].map((number, index) => `第${number}章 缓存${index + 1}\n` + `第${index + 1}章预加载正文，提前缓存后再次打开不用等待。`.repeat(70)).join('\n')
 for (const [id, title] of [['long-cloud', longTitle], ['short-cloud', '龙族I']]) insertNovel.run(id, title, '江南', title + '.txt', id === 'long-cloud' ? cacheContent : '第一章\n测试正文。', Date.now(), Date.now())
 const port = Number(process.env.CDP_PORT || 9234)
-const browser = spawn(process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', ['--headless=new', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${join(root, 'profile')}`, '--no-first-run', 'about:blank'], { windowsHide: true, stdio: 'ignore' })
+const profileDir = await mkdtemp(join(tmpdir(), 'together-notes-reader-'))
+const browser = spawn(process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', ['--headless=new', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, '--no-first-run', 'about:blank'], { windowsHide: true, stdio: 'ignore' })
 const wait = ms => new Promise(done => setTimeout(done, ms))
 let socket
 try {
@@ -65,7 +67,7 @@ try {
   const call = (method, params = {}) => new Promise((done, reject) => { const next = ++id; pending.set(next, { done, reject }); socket.send(JSON.stringify({ id: next, method, params })) })
   const evaluate = async expression => {
     const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text + ': ' + expression)
+    if (result.exceptionDetails) throw new Error((result.exceptionDetails.exception?.description || result.exceptionDetails.text) + ': ' + expression)
     return result.result.value
   }
   const until = async expression => { for (let i = 0; i < 80; i++) { if (await evaluate(expression)) return; await wait(100) } throw new Error(`Reader QA timed out: ${expression}\n${await evaluate('document.body.innerText')}`) }
@@ -167,7 +169,8 @@ try {
       if (current === book) {
         // The turning sheet includes the entire page, not only the measured
         // body box. Keep native safe areas and the operation chrome stationary.
-        await evaluate(`(()=>{const shell=document.querySelector('.reader-shell');shell.style.setProperty('--reader-safe-top','24px');shell.style.setProperty('--reader-safe-bottom','18px');window.dispatchEvent(new Event('resize'))})()`)
+        await call('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, bottom: 18 } })
+        await evaluate("window.dispatchEvent(new Event('resize'))")
         await wait(250)
         await click(`${leaf} .reader-page-viewport`)
         const chromeAtRest = await evaluate(`JSON.stringify([...document.querySelectorAll('.top-chrome,.bottom-chrome')].map(node=>({top:node.getBoundingClientRect().top,left:node.getBoundingClientRect().left,height:node.getBoundingClientRect().height})))`)
@@ -183,7 +186,8 @@ try {
         report.push({ width, fixture: 'full-page-turn', fullWidth: rest.leaf.width, movingHeader: dragged.header.left - rest.header.left, movingFooter: dragged.footer.left - rest.footer.left, safeAreaGuard: true, fixedChrome: true, previewCounter: dragged.previewCounter })
         await call('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
         await wait(520)
-        await evaluate(`(()=>{const shell=document.querySelector('.reader-shell');shell.style.removeProperty('--reader-safe-top');shell.style.removeProperty('--reader-safe-bottom');window.dispatchEvent(new Event('resize'))})()`)
+        await call('Emulation.setSafeAreaInsetsOverride', { insets: {} })
+        await evaluate("window.dispatchEvent(new Event('resize'))")
         await wait(250)
         await click(`${leaf} .reader-page-viewport`)
       }
@@ -259,18 +263,30 @@ try {
     await until(`Boolean(document.querySelector('${leaf} .reader-line'))`)
     await click(`${leaf} .reader-page-viewport`)
     await click('[aria-label="打开目录"]')
-    const directoryScroll = '.directory-scroll .uni-scroll-view .uni-scroll-view'
-    const before = await evaluate(`document.querySelector('${directoryScroll}').scrollTop`)
-    const rect = await evaluate(`(()=>{const r=document.querySelector('${directoryScroll}').getBoundingClientRect();return {top:r.top,bottom:r.bottom}})()`)
+    // Vapor may render the scrolling element on the host or inside a wrapper.
+    // Probe the ancestor that actually scrolls the chapter rows.
+    await until(`Boolean(document.querySelector('.directory-scroll .chapter-row'))`)
+    await evaluate(`(() => {
+      const directory = document.querySelector('.directory-scroll')
+      for (let node = directory.querySelector('.chapter-row').parentElement; directory.contains(node); node = node.parentElement) {
+        if (/^(auto|scroll)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) {
+          window.__qaDirectoryScroller = node
+          return
+        }
+      }
+      throw new Error('No vertically scrollable container for the chapter rows')
+    })()`)
+    const before = await evaluate('window.__qaDirectoryScroller.scrollTop')
+    const rect = await evaluate(`(()=>{const r=window.__qaDirectoryScroller.getBoundingClientRect();return {top:r.top,bottom:r.bottom}})()`)
     await swipe(width / 2, rect.bottom - 30, width / 2, rect.top + 25)
-    const after = await evaluate(`document.querySelector('${directoryScroll}').scrollTop`)
+    const after = await evaluate('window.__qaDirectoryScroller.scrollTop')
     if (after < before + 30) {
       console.log(await evaluate(`JSON.stringify([...document.querySelectorAll('html,body,uni-page,uni-page-wrapper,uni-page-body,.reader-shell,.sheet-layer,.sheet,.directory-scroll,.directory-scroll *')].map(node=>({tag:node.tagName,cls:node.className,touch:getComputedStyle(node).touchAction,overflowY:getComputedStyle(node).overflowY,height:node.getBoundingClientRect().height,scrollHeight:node.scrollHeight,scrollTop:node.scrollTop})))`))
       throw new Error('Directory cannot scroll by touch: ' + JSON.stringify({ width, rect, before, after }))
     }
     if (await evaluate('Math.max(scrollY,document.body.scrollTop)') > 1) throw new Error('Directory moved document')
     await capture(`${width}-directory-touch-scroll`)
-    await click('.directory-pagination uni-button:last-child')
+    await click('.directory-pagination .directory-button:last-child')
     await until(`document.querySelector('.directory-summary')?.textContent.includes('第 11–20 章')`)
     await click('[aria-label="关闭目录"]')
     await call('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true })
@@ -285,13 +301,13 @@ try {
   await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
   await call('Page.navigate', { url: base + '/?cloud-cache=1#/pages/library/library' })
   await until(`document.querySelectorAll('.cloud-library .row-action').length===2`)
-  await evaluate(`(()=>{const rows=[...document.querySelectorAll('.cloud-library .action-list-row')];window.__qaCloudRows=rows.map(row=>({node:row.querySelector('.row-action'),text:row.querySelector('.row-action').textContent}));rows.find(row=>row.querySelector('.row-title').textContent===${JSON.stringify(longTitle)}).querySelector('.row-action').dataset.qaChosen='true'})()`)
+  await evaluate(`(()=>{const rows=[...document.querySelectorAll('.cloud-library .action-list-row')];window.__qaCloudRows=rows.map(row=>({node:row.querySelector('.row-action'),text:row.querySelector('.row-action').textContent}));window.__qaChosen=rows.find(row=>row.querySelector('.row-title').textContent===${JSON.stringify(longTitle)}).querySelector('.row-action')})()`)
   heldCatalogId = 'long-cloud'
   await call('Fetch.enable', { patterns: [{ urlPattern: '*/api/novels/long-cloud/chapters', requestStage: 'Request' }] })
   const cloudStart = chapterRequests.length
-  await click('[data-qa-chosen="true"]')
+  await evaluate('window.__qaChosen.click()')
   await wait(120)
-  const rowState = await evaluate(`window.__qaCloudRows.map(({node,text})=>({chosen:node.dataset.qaChosen==='true',sameNode:node.isConnected,text:node.textContent,previous:text,disabled:node.hasAttribute('disabled')}))`)
+  const rowState = await evaluate(`window.__qaCloudRows.map(({node,text})=>({chosen:node===window.__qaChosen,sameNode:node.isConnected,text:node.textContent,previous:text,disabled:node.hasAttribute('disabled')||node.disabled===true}))`)
   if (rowState.some(row => !row.sameNode || !row.chosen && (row.text !== row.previous || row.disabled))) throw new Error('Opening one book refreshed other row buttons: ' + JSON.stringify(rowState))
   await capture('390-cloud-one-row-opening')
   await until(`Boolean(document.querySelector('${leaf} .reader-line'))`)
@@ -341,4 +357,5 @@ try {
   browser.kill()
   await new Promise(done => app.server.close(done))
   app.db.close()
+  await rm(profileDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 })
 }

@@ -1,0 +1,51 @@
+<script setup lang="ts">
+withDefaults(defineProps<{
+  kind: 'add' | 'minus' | 'close' | 'remove' | 'cancel' | 'delete' | 'send' | 'lock'
+  size?: number
+  color?: string
+}>(), {
+  size: 20,
+  color: '#494032',
+})
+</script>
+
+<template>
+  <view class="action-icon" :style="{ width: size + 'px', height: size + 'px' }" aria-hidden="true">
+    <view class="icon-frame" :style="{ transform: 'scale(' + size / 20 + ')' }">
+      <template v-if="kind === 'delete'">
+        <view class="bin-handle" :style="{ borderColor: color }" />
+        <view class="bin-lid" :style="{ backgroundColor: color }" />
+        <view class="bin-body" :style="{ borderColor: color }" />
+      </template>
+      <template v-else-if="kind === 'lock'">
+        <view class="lock-shackle" :style="{ borderColor: color }" />
+        <view class="lock-body" :style="{ borderColor: color }" />
+        <view class="lock-keyhole" :style="{ backgroundColor: color }" />
+      </template>
+      <template v-else-if="kind === 'send'">
+        <view class="arrow-line" :style="{ backgroundColor: color }" />
+        <view class="arrow-tip" :style="{ borderColor: color }" />
+      </template>
+      <view v-else class="cross" :class="{ diagonal: kind !== 'add' && kind !== 'minus' }">
+        <view class="stroke" :style="{ backgroundColor: color }" />
+        <view v-if="kind !== 'minus'" class="stroke vertical" :style="{ backgroundColor: color }" />
+      </view>
+    </view>
+  </view>
+</template>
+
+<style scoped>
+.action-icon{display:flex;flex-direction:row;align-items:center;justify-content:center;flex-shrink:0;overflow:visible}
+.icon-frame,.cross{position:relative;width:20px;height:20px;flex-shrink:0}
+.diagonal{transform:rotate(45deg)}
+.stroke,.arrow-line{position:absolute;left:1px;top:9px;width:18px;height:2px;border-radius:1px}
+.vertical{transform:rotate(90deg)}
+.arrow-line{left:2px;width:15px}
+.arrow-tip{position:absolute;right:3px;top:5px;width:10px;height:10px;box-sizing:border-box;border-top:2px solid #494032;border-right:2px solid #494032;transform:rotate(45deg)}
+.bin-handle,.lock-shackle{position:absolute;left:7px;top:1px;width:6px;height:5px;box-sizing:border-box;border:2px solid #494032;border-bottom-width:0;border-radius:2px 2px 0 0}
+.bin-lid{position:absolute;left:1px;top:4px;width:18px;height:2px;border-radius:1px}
+.bin-body{position:absolute;left:3px;top:5px;width:14px;height:14px;box-sizing:border-box;border:2px solid #494032;border-top-width:0;border-radius:0 0 3px 3px}
+.lock-shackle{left:5px;width:10px;height:7px;border-radius:5px 5px 0 0}
+.lock-body{position:absolute;left:2px;top:7px;width:16px;height:12px;box-sizing:border-box;border:2px solid #494032;border-radius:3px}
+.lock-keyhole{position:absolute;left:9px;top:11px;width:2px;height:4px;border-radius:1px}
+</style>

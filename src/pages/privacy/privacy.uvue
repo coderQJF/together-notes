@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { onLoad, onUnload } from '@dcloudio/uni-app'
+import { onLoad, onResize, onUnload } from '@dcloudio/uni-app'
 import { ref } from 'vue'
+import LegalLinks from '@/components/LegalLinks.uvue'
 const visible = ref(false)
+const windowHeight = ref(uni.getWindowInfo().windowHeight)
+onResize(() => { windowHeight.value = uni.getWindowInfo().windowHeight })
 let entering = false
 let privacyListener: number | undefined
 
@@ -39,26 +42,26 @@ onUnload(() => {
 })
 </script>
 <template>
-  <view class="privacy">
-    <view v-if="visible" class="card">
-      <text class="heading">欢迎使用小记</text>
-      <text class="copy">使用前请阅读用户协议和隐私政策。小记会处理账号、昵称、你主动创建的内容、可选联动手机号摘要及必要的设备运行信息，用于登录、同步、提醒和安全保障。</text>
-      <view class="links">
-        <text class="link" @click="showDocument('terms')">用户协议</text>
-        <text class="link" @click="showDocument('privacy')">隐私政策</text>
+  <scroll-view class="privacy-scroll" direction="vertical">
+    <view class="privacy" :style="{ minHeight: windowHeight + 'px' }">
+      <view v-if="visible" class="card">
+        <text class="heading">欢迎使用小记</text>
+        <text class="copy">使用前请阅读用户协议和隐私政策。小记会处理账号、昵称、你主动创建的内容、可选联动手机号摘要及必要的设备运行信息，用于登录、同步、提醒和安全保障。</text>
+        <view class="links"><LegalLinks @open="showDocument" /></view>
+        <button class="accept" open-type="agreePrivacyAuthorization">同意并继续</button>
+        <button class="decline" @click="leave">不同意并退出</button>
       </view>
-      <button class="accept" open-type="agreePrivacyAuthorization">同意并继续</button>
-      <button class="decline" @click="leave">不同意并退出</button>
     </view>
-  </view>
+  </scroll-view>
 </template>
 <style scoped>
-.privacy { flex: 1; background-color: #faf8f2; padding: 24px; justify-content: center; }
-.card { padding: 22px; background-color: #ffffff; border-radius: 21px; }
+.privacy-scroll { flex: 1; background-color: #faf8f2; }
+.privacy { padding: 32px 20px; justify-content: center; align-items: center; box-sizing: border-box; }
+.card { width: 100%; max-width: 440px; box-sizing: border-box; padding: 22px; background-color: #ffffff; border-radius: 21px; }
 .heading { color: #3e382d; font-size: 23px; font-weight: bold; margin-bottom: 16px; }
 .copy { color: #635a49; font-size: 16px; line-height: 25px; }
-.links { flex-direction: row; margin: 8px 0; }
-.link { color: #795b13; font-size: 16px; line-height: 48px; margin-right: 24px; }
-.accept { width: 100%; background-color: #f7e7ad; color: #3e382d; border-radius: 16px; height: 48px; }
-.decline { width: 100%; background-color: #ffffff; color: #786d5b; height: 48px; }
+.links { margin: 8px 0 14px; }
+.accept, .decline { width: 100%; height: 48px; border-radius: 16px; font-size: 16px; align-items: center; justify-content: center; }
+.accept { background-color: #f7e7ad; color: #494032; font-weight: 600; border-width: 0; }
+.decline { margin-top: 12px; background-color: #ffffff; color: #786d5b; border: 1px solid #e8e1d6; }
 </style>

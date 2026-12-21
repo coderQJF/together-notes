@@ -83,16 +83,18 @@ test('SubpageHeader exclusively owns subpage top safe-area spacing', async () =>
 
 test('horizontal scrollers hide their platform scrollbar', async () => {
   const files = await vueFiles('src')
-  let scrollerCount = 0
+  const horizontalTags: string[] = []
   for (const file of files) {
     const source = await readFile(file, 'utf8')
-    for (const tag of source.match(/<scroll-view\b[^>]*\bscroll-x\b[^>]*>/g) || []) {
-      scrollerCount += 1
+    for (const tag of source.match(/<scroll-view\b[^>]*(?:\bscroll-x\b|\bdirection="horizontal")[^>]*>/g) || []) {
+      horizontalTags.push(tag)
       assert.match(tag, /show-scrollbar="false"/, `${file} must disable the native scrollbar`)
       assert.match(tag, /class="[^"]*scrollbar-hidden/, `${file} must use the shared scrollbar-hiding class`)
     }
   }
-  assert.ok(scrollerCount >= 3)
+  assert.ok(horizontalTags.length >= 1)
+  const news = await readFile('src/pages/news/news.uvue', 'utf8')
+  assert.match(news, /<scroll-view\b[^>]*class="[^"]*\btrend-scroll\b/)
 })
 
 test('home feeds own the lower scroll region instead of scrolling the full page', async () => {
@@ -399,7 +401,11 @@ test('notes can select desktop content from the App and attachments use the shar
   assert.match(detail, /selectHomeWidgetNote/)
   assert.match(detail, /<ImageAttachmentGallery/)
   assert.match(header, /actionLabel/)
-  assert.match(gallery, /grid-template-columns:repeat\(3/)
+  assert.match(gallery, /\.image-gallery\{[^}]*flex-direction:row[^}]*flex-wrap:wrap/)
+  assert.match(gallery, /\.thumbnail\{[^}]*width:32%/)
+  assert.match(gallery, /\.column-gap\{margin-left:2%/)
+  assert.match(gallery, /'column-gap': !inline && index % 3 !== 0/)
+  assert.match(gallery, /\.inline-thumbnail\{[^}]*width:100%/)
   assert.match(gallery, /height:100%;min-height:0/)
   assert.match(gallery, /statusBarHeight \+ 8/)
   assert.match(gallery, /mode="aspectFit"/)

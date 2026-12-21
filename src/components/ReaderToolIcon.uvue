@@ -1,11 +1,11 @@
 <script setup lang="ts">
-defineProps<{ kind: 'settings' | 'night' | 'day' }>()
+defineProps<{ kind: 'settings' | 'night' | 'day'; dark: boolean; backgroundColor: string }>()
 </script>
 
 <template>
-  <view class="reader-tool-icon" :class="kind" aria-hidden="true">
-    <view v-if="kind === 'night'" class="moon-shade" />
-    <view v-else :class="kind === 'day' ? 'day-center' : 'settings-center'" />
+  <view class="reader-tool-icon" :class="{ settings: kind === 'settings', night: kind === 'night', 'dark-stroke': dark }" aria-hidden="true">
+    <view v-if="kind === 'night'" class="moon-shade" :style="{ backgroundColor }" />
+    <view v-else :class="{ 'day-center': kind === 'day', 'settings-center': kind === 'settings', 'dark-stroke': dark }" />
     <template v-if="kind === 'day'">
       <view v-for="ray in 8" :key="ray" class="ray" :style="{ transform: 'rotate(' + (ray * 45) + 'deg)' }">
         <view class="ray-tip" />
@@ -16,12 +16,13 @@ defineProps<{ kind: 'settings' | 'night' | 'day' }>()
 
 <style scoped>
 .reader-tool-icon { position: relative; width: 20px; height: 20px; flex: 0 0 20px; box-sizing: border-box; }
-.settings { border: 2px solid var(--reader-text, #3e382d); border-radius: 10px; }
-.settings-center, .day-center { position: absolute; width: 8px; height: 8px; border: 1.5px solid var(--reader-text, #3e382d); border-radius: 4px; }
+.settings { border: 2px solid #3e382d; border-radius: 10px; }
+.settings-center, .day-center { position: absolute; width: 8px; height: 8px; border: 1.5px solid #3e382d; border-radius: 4px; box-sizing: border-box; }
+.dark-stroke { border-color: #c9c7bf; }
 .settings-center { top: 4px; left: 4px; }
 .day-center { top: 6px; left: 6px; }
-.night { overflow: hidden; background-color: var(--reader-text, #3e382d); border-radius: 10px; }
-.moon-shade { position: absolute; right: -4px; top: -4px; width: 19px; height: 19px; border-radius: 10px; background-color: var(--reader-background, #faf8f2); }
+.night { overflow: hidden; background-color: #3e382d; border-radius: 10px; }
+.moon-shade { position: absolute; right: -4px; top: -4px; width: 19px; height: 19px; border-radius: 10px; }
 .ray { position: absolute; top: 0; left: 0; width: 20px; height: 20px; }
-.ray-tip { position: absolute; top: 0; left: 9px; width: 2px; height: 3px; border-radius: 2px; background-color: var(--reader-text, #3e382d); }
+.ray-tip { position: absolute; top: 0; left: 9px; width: 2px; height: 3px; border-radius: 2px; background-color: #c9c7bf; }
 </style>

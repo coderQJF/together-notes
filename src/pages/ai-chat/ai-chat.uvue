@@ -336,14 +336,20 @@ function copy(data: string) { uni.setClipboardData({data}) }
     <view class="toolbar">
       <button class="model" aria-label="我的模型" :disabled="busy" @click="showPanel('models')">
         <view class="dot" :class="{online:config.online && !config.blocked && config.configured}"/>
-        <text>{{ config.model }}</text><ChatIcon name="down"/>
+        <text class="model-name" max-lines="1">{{ config.model }}</text>
+        <ChatIcon name="down"/>
       </button>
       <button class="settings" aria-label="模型设置" :disabled="busy" @click="showPanel('models')"><ChatIcon name="settings"/></button>
-      <button class="new" aria-label="新对话" :disabled="busy" @click="navigate()"><ChatIcon name="new"/>新对话</button>
+      <button class="new" aria-label="新对话" :disabled="busy" @click="navigate()"><ChatIcon name="new"/><text class="new-label">新对话</text></button>
     </view>
-    <scroll-view class="thread scrollbar-hidden" scroll-y :scroll-into-view="destination" @click="attachments = false">
+    <scroll-view class="thread scrollbar-hidden" scroll-y direction="vertical" :scroll-into-view="destination" @click="attachments = false">
       <view v-if="welcome" class="welcome">
-        <view class="mark"><view class="face"><view class="smile"/></view><view class="twinkle"><ChatIcon name="spark"/></view></view>
+        <view class="mark" aria-hidden="true">
+          <view class="face">
+            <view class="eye left-eye"/><view class="eye right-eye"/><view class="smile"/>
+          </view>
+          <view class="twinkle"><ChatIcon name="spark"/></view>
+        </view>
         <text class="headline">今天想聊点什么？</text>
         <text v-if="!notice" class="caption">{{ status || '发张图、说句话，或写下你的问题' }}</text>
         <button v-if="guest || (!config.configured && ready)" class="bind" @click="showPanel('models')">{{ guest ? '登录小记' : '配置个人密钥' }}</button>
@@ -353,55 +359,55 @@ function copy(data: string) { uni.setClipboardData({data}) }
         <button v-if="pageOffset + 1 < ranges.length" @click="bottom(pageOffset + 1)">查看更早的对话</button>
         <!-- #endif -->
         <view v-for="message in visibleMessages" :key="message.index" class="turn" :class="message.role">
-          <view v-if="message.role === 'assistant'" class="byline"><ChatIcon name="spark"/><text>{{ message.generatedImage ? '小记 AI · 生成图片' : '小记 AI' }}</text><button v-if="!message.generatedImage" aria-label="复制回复" @click="copy(message.text)"><ChatIcon name="copy"/></button></view>
+          <view v-if="message.role === 'assistant'" class="byline"><ChatIcon name="spark"/><text class="byline-label">{{ message.generatedImage ? '小记 AI · 生成图片' : '小记 AI' }}</text><button v-if="!message.generatedImage" class="icon-action" aria-label="复制回复" @click="copy(message.text)"><ChatIcon name="copy"/></button></view>
           <GeneratedImage v-if="message.generatedImage" :key="message.generatedImage" :image-id="message.generatedImage"/>
           <view v-else class="bubble">
             <image v-if="sessionImages[message.index]" class="sent-image" :src="sessionImages[message.index]" mode="widthFix"/>
             <text v-else-if="message.referenceId" class="image-tag">参考了对话中的生成图</text>
             <text v-else-if="message.image" class="image-tag">图片 · 未保留原图</text>
-            <text selectable>{{ message.text }}</text>
+            <text class="message-text" selectable>{{ message.text }}</text>
           </view>
         </view>
         <!-- #ifdef MP-WEIXIN -->
         <button v-if="pageOffset > 0" @click="bottom(pageOffset - 1)">查看更新的对话</button>
         <!-- #endif -->
         <view v-if="state === 'sending'" class="turn user">
-          <view class="bubble"><image v-if="sendingPreview" class="sent-image" :src="sendingPreview" mode="widthFix"/><text>{{ draft }}</text></view>
-          <view class="byline waiting"><ChatIcon name="spark"/>{{ drawing ? '正在生成图片，请稍候…' : '正在思考…' }}</view>
+          <view class="bubble"><image v-if="sendingPreview" class="sent-image" :src="sendingPreview" mode="widthFix"/><text class="message-text">{{ draft }}</text></view>
+          <view class="byline waiting"><ChatIcon name="spark"/><text class="byline-label">{{ drawing ? '正在生成图片，请稍候…' : '正在思考…' }}</text></view>
         </view>
       </view>
       <view id="chat-end" class="end"/>
     </scroll-view>
     <view class="composer">
       <view v-if="notice" class="notice" role="alert" aria-live="assertive">
-        <view><text v-if="notice.title" class="notice-title">{{ notice.title }}</text><text>{{ notice.message }}</text></view>
-        <button aria-label="关闭提示" @click="notice = undefined"><ChatIcon name="close"/></button>
+        <view class="notice-copy"><text v-if="notice.title" class="notice-title">{{ notice.title }}</text><text class="notice-message">{{ notice.message }}</text></view>
+        <button class="icon-action" aria-label="关闭提示" @click="notice = undefined"><ChatIcon name="close"/></button>
       </view>
       <text v-else-if="!welcome && status" class="caption">{{ status }}</text>
       <view v-if="welcome && !draft && !photo && !busy && !attachments" class="prompts">
-        <button @click="choose('camera')"><ChatIcon name="camera"/>拍图提问</button>
-        <button @click="prompt('请帮我润色这段文字，保留原意和语气。')">帮我润色</button>
+        <button class="suggestion" @click="choose('camera')"><ChatIcon name="camera"/><text class="camera-label">拍图提问</text></button>
+        <button class="suggestion" @click="prompt('请帮我润色这段文字，保留原意和语气。')">帮我润色</button>
       </view>
       <view class="card">
         <view v-if="photo && state !== 'sending'" class="photo">
           <image mode="aspectFill" :src="preview"/>
-          <button aria-label="移除图片" :disabled="busy" @click="removePhoto"><ChatIcon name="close"/></button>
+          <button class="icon-action" aria-label="移除图片" :disabled="busy" @click="removePhoto"><ChatIcon name="close"/></button>
         </view>
         <view v-if="state === 'recording' || state === 'preparing'" class="record">
           <button aria-label="取消录音" @click="cancelVoice">取消</button>
-          <text>{{ state === 'preparing' ? '等待麦克风…' : '正在录音 ' + seconds + ' / 45 秒' }}</text>
-          <button class="stop" aria-label="结束录音" :disabled="state !== 'recording'" @click="stopVoice"><ChatIcon name="stop"/></button>
+          <text class="timer">{{ state === 'preparing' ? '等待麦克风…' : '正在录音 ' + seconds + ' / 45 秒' }}</text>
+          <button class="icon-action stop" aria-label="结束录音" :disabled="state !== 'recording'" @click="stopVoice"><ChatIcon name="stop"/></button>
         </view>
         <view v-else class="input-row">
-          <button aria-label="添加图片" :class="{lit:attachments}" :disabled="busy" @click="attachments = !attachments"><ChatIcon :name="attachments ? 'close' : 'add'"/></button>
+          <button class="icon-action" aria-label="添加图片" :class="{lit:attachments}" :disabled="busy" @click="attachments = !attachments"><ChatIcon :name="attachments ? 'close' : 'add'"/></button>
           <textarea v-if="!busy && !panel" v-model="draft" class="write" aria-label="输入消息" :maxlength="4000" auto-height :show-confirm-bar="false" confirm-type="send" placeholder="输入消息…" @confirm="send" @focus="attachments = false"/>
           <text v-else class="working">{{ state === 'transcribing' ? '正在转成文字…' : state === 'sending' ? '等待回复…' : state === 'selecting' ? '正在选择图片…' : '输入消息…' }}</text>
-          <button aria-label="语音输入" :disabled="busy" @click="voice"><ChatIcon name="mic"/></button>
-          <button class="send" aria-label="发送消息" :disabled="busy || (!draft.trim() && !photo)" @click="send"><ChatIcon name="send"/></button>
+          <button class="icon-action" aria-label="语音输入" :disabled="busy" @click="voice"><ChatIcon name="mic"/></button>
+          <button class="icon-action send" aria-label="发送消息" :disabled="busy || (!draft.trim() && !photo)" @click="send"><ChatIcon name="send"/></button>
         </view>
         <view v-if="attachments" class="options">
-          <button @click="choose('camera')"><ChatIcon name="camera"/>相机</button>
-          <button @click="choose('album')"><ChatIcon name="album"/>相册</button>
+          <button class="option" @click="choose('camera')"><ChatIcon name="camera"/>相机</button>
+          <button class="option" @click="choose('album')"><ChatIcon name="album"/>相册</button>
         </view>
       </view>
       <text class="foot">仅自己可见 · AI 生成的内容请注意核实</text>
@@ -411,66 +417,91 @@ function copy(data: string) { uni.setClipboardData({data}) }
 </template>
 
 <style scoped>
-.shell{max-width:640px;margin:0 auto;display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;color:#453d31;background:#faf8f2}
-button{display:flex;flex-direction:row;align-items:center;justify-content:center;gap:5px;min-height:44px;min-width:44px;padding:0;margin:0;color:#504737;background:none;font-size:14px;line-height:1.4}
+.shell{display:flex;flex-direction:column;box-sizing:border-box;min-width:0;padding:0 24px;overflow:hidden;color:#453d31;background-color:#faf8f2}
+/* #ifndef APP */
+.shell{max-width:640px;margin:0 auto;height:100vh;height:100dvh}
+/* #endif */
+/* #ifdef APP */
+.shell{flex:1;align-self:stretch;padding:0 20px}
+/* #endif */
+button{display:flex;flex-direction:row;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:0;margin:0;color:#504737;background-color:transparent;border:0;font-size:14px;line-height:20px}
+button::after{border:0}
 button[disabled]{background:transparent;color:inherit;opacity:.5}
+.icon-action,.settings{flex-shrink:0;width:44px;height:44px}
 .toolbar,.input-row,.prompts,.options,.byline,.record,.notice{display:flex;flex-direction:row;align-items:center}
-.toolbar{flex:none;padding-bottom:8px;border-bottom:1px solid #eee9de}
-.model{min-width:0;font-weight:600;padding:0 8px 0 14px;background:#fff;border:1px solid #efeade;border-radius:16px;gap:7px}
-.model text{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.dot{height:7px;width:7px;border-radius:50%;background:#c2b9a6;flex:none}
-.online{background:#62a37a}
-.settings{flex:none;margin-left:2px}
-.new{margin-left:auto;font-weight:500;flex:none;color:#625643}
+.toolbar{flex-shrink:0;min-width:0;padding-bottom:8px;border-bottom:1px solid #eee9de}
+.model{flex:1;min-width:44px;height:44px;padding:0 8px 0 12px;overflow:hidden;background-color:#fff;border:1px solid #efeade;border-radius:16px}
+.model-name{flex:1;min-width:0;margin:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#504737;font-size:14px;line-height:20px;font-weight:600;text-align:left}
+.dot{height:7px;width:7px;border-radius:4px;background-color:#c2b9a6;flex-shrink:0}
+.online{background-color:#62a37a}
+.settings{margin:0 3px}
+.new{flex-shrink:0;height:44px}
+.new-label{margin-left:5px;font-weight:500;color:#625643;font-size:14px;line-height:20px;white-space:nowrap}
 .thread{flex:1;height:0;min-height:0;min-width:0}
-.welcome{display:flex;align-items:center;flex-direction:column;padding:clamp(24px,16vh,180px) 0 10px;text-align:center}
-.mark{width:92px;height:82px;position:relative;margin-bottom:18px}
+.welcome{display:flex;align-items:stretch;flex-direction:column;padding:clamp(24px,16vh,180px) 0 10px}
+.mark{align-self:center;width:92px;height:82px;position:relative;margin-bottom:18px}
 .face{position:absolute;left:6px;bottom:9px;width:74px;height:60px;border-radius:30px 30px 30px 12px;background:linear-gradient(150deg,#fbeab1,#f7d67a);border:2px solid #55442d;transform:rotate(-8deg);box-shadow:2px 5px 0 #f0e8d5}
-.face::before,.face::after{content:"";position:absolute;top:20px;left:23px;width:5px;height:9px;border-radius:4px;background:#55442d}
-.face::after{left:44px}
+.eye{position:absolute;top:20px;width:5px;height:9px;border-radius:4px;background-color:#55442d}
+.left-eye{left:22px}
+.right-eye{left:45px}
 .smile{position:absolute;left:30px;top:29px;border:2px solid #55442d;border-top:0;border-radius:0 0 10px 10px;width:12px;height:6px}
 .twinkle{position:absolute;right:0;top:1px;color:#996321;transform:scale(1.2)}
-.headline{font-size:24px;line-height:1.4;font-weight:700;letter-spacing:.5px}
-.caption{display:block;font-size:14px;color:#817565;line-height:1.7;margin:8px 0}
-.bind{background:#f8e8af;border-radius:15px;margin-top:12px;padding:0 20px;font-weight:600}
+.headline{text-align:center;color:#494032;font-size:24px;line-height:34px;font-weight:700;letter-spacing:.5px}
+.caption{display:block;text-align:center;font-size:14px;color:#817565;line-height:23px;margin:8px 0}
+.bind{align-self:center;background-color:#f7e7ad;border-radius:15px;margin-top:12px;padding:0 20px;font-weight:600}
 .stream{padding-top:14px}
-.turn{margin-bottom:14px;display:flex;flex-direction:column;align-items:flex-start}
+.turn{margin-bottom:14px;display:flex;flex-direction:column;align-items:stretch;min-width:0}
 .user{align-items:flex-end}
-.byline{gap:5px;color:#806537;font-size:13px;min-height:44px;width:100%;font-weight:600}
-.byline button{margin-left:auto;color:#8e8373;transform-origin:center}
-.bubble{word-break:break-word;overflow-wrap:anywhere;white-space:pre-wrap;font-size:16px;line-height:1.8;max-width:100%;color:#3d362c}
+.byline{min-height:44px;width:100%}
+.byline-label{flex:1;min-width:0;margin-left:5px;color:#806537;font-size:13px;line-height:20px;font-weight:600}
+.byline button{color:#8e8373}
+.bubble{min-width:0;max-width:100%;box-sizing:border-box}
+.message-text{word-break:break-word;overflow-wrap:anywhere;white-space:pre-wrap;font-size:16px;line-height:28px;color:#3d362c}
 .user .bubble{border-radius:18px 18px 4px 18px;background:#f7e9b9;max-width:86%;padding:11px 15px}
+/* #ifdef APP */
+.user .bubble{width:86%}
+/* #endif */
 .sent-image{display:block;width:180px;max-width:100%;border-radius:12px;margin:2px 0}
 .image-tag{display:block;font-size:12px;color:#7c6744}
 .end{height:12px}
 .waiting{margin-top:15px}
-.composer{flex:none;padding:8px 0 calc(10px + env(safe-area-inset-bottom))}
+.composer{
+  flex-shrink:0;
+  padding:8px 0 10px;
+  /* #ifdef APP */
+  padding-bottom:calc(10px + var(--uni-safe-area-inset-bottom));
+  /* #endif */
+  /* #ifndef APP */
+  padding-bottom:calc(10px + env(safe-area-inset-bottom));
+  /* #endif */
+}
+.notice-copy{flex:1;min-width:0}
+.notice-message{font-size:13px;line-height:21px;color:#974836;word-break:break-word}
 .notice-title{display:block;font-size:16px;font-weight:700;color:#8d3021;margin-bottom:2px}
 .notice button{flex:none;align-self:flex-start;color:#8d3021}
 .notice{justify-content:space-between;min-height:44px;padding:9px 2px 9px 14px;border:1px solid #edc5b5;margin-bottom:8px;background:#fff1e8;font-size:13px;line-height:1.6;color:#974836;border-radius:14px;word-break:break-word}
 .prompts{gap:8px;margin-bottom:12px}
-.prompts button{flex:none;background:#fffdf8;border:1px solid #ebe5d9;border-radius:15px;padding:0 12px;font-size:13px;color:#625643}
+.suggestion{flex-shrink:0;background-color:#fffdf8;border:1px solid #ebe5d9;border-radius:15px;padding:0 12px;font-size:13px;color:#625643}
+.camera-label{margin-left:5px;color:#625643;font-size:13px;line-height:20px;white-space:nowrap}
 .card{padding:8px;border:1px solid #eae4d8;background:#fff;border-radius:23px;box-shadow:0 6px 22px #77500d0c,0 2px 4px #77500d08}
 .card:focus-within{border-color:#dcc795}
-.input-row{align-items:flex-end}
-.input-row button{flex:none}
-.write,.working{min-width:0;flex:1;height:auto;min-height:24px;max-height:120px;padding:0 4px;margin:10px 0;font-size:16px;line-height:24px}
+.input-row{min-width:0;align-items:flex-end}
+.write,.working{min-width:0;width:0;flex:1;min-height:24px;max-height:120px;padding:0 4px;margin:10px 0;color:#494032;font-size:16px;line-height:24px}
 .working{color:#837662;font-size:14px}
 .send,.stop,.lit{border-radius:16px;background:#f6dc87;color:#493a20}
 .send[disabled]{background:#f3efe6;color:#bdb5a3;opacity:1}
 .options{gap:10px;border-top:1px solid #f4efe8;margin:8px;padding-top:14px}
-.options button{flex:1;border-radius:16px;background:#f8f6ef;min-height:64px}
+.option{flex:1;flex-direction:column;font-size:13px;border-radius:16px;background-color:#f8f6ef;min-height:64px}
 .photo{width:82px;height:82px;position:relative;margin:4px 0 8px 6px}
 .photo image{width:100%;height:100%;border-radius:15px}
-.photo button{position:absolute;right:-12px;top:-12px;background:radial-gradient(circle,#39301ddb 48%,transparent 50%);color:white}
-.options button{flex-direction:column;font-size:13px}
-.record{justify-content:space-between;gap:6px;color:#87584a;font-size:14px}
+.photo button{position:absolute;right:-12px;top:-12px;background-color:#fffdf8;border:1px solid #ebe5d9;border-radius:22px}
+.record{justify-content:space-between;gap:6px}
+.timer{flex:1;min-width:0;color:#87584a;text-align:center;font-size:14px;line-height:20px}
 .stop{background:#fae1d8;color:#953e2e}
 .foot{display:block;text-align:center;margin-top:10px;color:#887c6b;font-size:11px;line-height:16px}
-@media(max-width:360px){.prompts{gap:5px}.prompts button{font-size:12px;flex:1;padding:0 3px}.prompts button:first-child{flex:1.25}.card{padding:6px}.new{font-size:13px}.model{font-size:13px;gap:3px;padding-left:9px}.headline{font-size:22px}}
+@media(max-width:360px){.prompts{gap:5px}.prompts button{font-size:12px;flex:1;padding:0 3px}.prompts button:first-child{flex:1.25}.card{padding:6px}.new-label,.model-name{font-size:13px}.model{padding-left:9px}.headline{font-size:22px}}
 @media(max-height:650px){.welcome{padding-top:6vh}.mark{margin-bottom:8px}}
 @media(max-height:470px){.mark,.prompts,.foot{display:none}.welcome{padding-top:8px}.composer{padding-bottom:4px}}
 @media(min-width:750px){.welcome{padding-top:17vh}.card{padding:12px}.prompts{gap:10px}.prompts button{padding:0 16px}.headline{font-size:27px}button:hover{filter:brightness(.96)}}
-.shell{padding:0 24px}
 @media(max-width:360px){.shell{padding:0 20px}}
 </style>

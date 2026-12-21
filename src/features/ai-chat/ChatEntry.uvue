@@ -3,10 +3,13 @@ import ChatIcon from '../../components/ChatIcon.uvue'
 defineEmits<{ open: [] }>()
 </script>
 <template>
-  <button class="chat-entry" aria-label="AI 对话" @click="$emit('open')"><view class="chip"><ChatIcon name="spark"/><text>AI 对话</text></view></button>
+  <button class="chat-entry" aria-label="AI 对话" @click="$emit('open')">
+    <view class="chip"><ChatIcon name="spark"/><text class="label">AI 对话</text></view>
+  </button>
 </template>
 <style scoped>
-.chat-entry{display:flex;flex-direction:row;align-items:center;margin:0;min-width:44px;height:44px;padding:0;background:transparent;line-height:1}
+.chat-entry{display:flex;flex-direction:row;align-items:center;justify-content:center;flex-shrink:0;width:92px;height:44px;margin:0;padding:0;border:0;background-color:transparent}
 .chat-entry::after{border:none}
-.chip{display:flex;flex-direction:row;align-items:center;gap:5px;white-space:nowrap;font-size:13px;font-weight:600;padding:6px 13px 6px 10px;border-radius:18px;background:#f7e7ad;color:#494032}
+.chip{display:flex;flex-direction:row;align-items:center;justify-content:center;width:92px;height:34px;border-radius:17px;background-color:#f7e7ad}
+.label{margin-left:5px;white-space:nowrap;font-size:13px;line-height:18px;font-weight:600;color:#494032}
 </style>

@@ -10,6 +10,14 @@ const textProps = /^(?:color|font-(?:size|weight|style)|line-height|text-align|l
 const get = (rule, name) => rule.nodes.find(n => n.prop === name)?.value
 const add = (rule, prop, value) => rule.append({ prop, value })
 const className = node => node.props.find(p => p.type === 6 && p.name === 'class')?.value
+const binding = (node, key) => node.props.find(p => p.type === 7 && p.name === 'bind' && p.arg?.content === key)
+const attribute = (node, key) => node.props.find(p => p.type === 6 && p.name === key)
+const nativeDefaults = [
+  '.tn-text{min-width:0}',
+  '.tn-control{flex-direction:row;align-items:center;justify-content:center;min-height:44px;min-width:44px}',
+  '.tn-control-label{text-align:center;flex-shrink:1}',
+  '.tn-disabled{opacity:0.55}',
+].join('\n')
 const gridWidths = {
   scoreline: ['1fr','62px','1fr'], scoreboard: ['1fr','72px','1fr'],
   'table-head': ['28px','1fr','34px','48px','30px'], 'table-row': ['28px','1fr','34px','48px','30px'],
@@ -37,15 +45,50 @@ export function adaptView(source, file, platform, report = []) {
   const first = template.ast?.children.find(n => n.type === 1)
   const offset = first && !source.startsWith('<' + first.tag, first.loc.start.offset) ? template.loc.start.offset : 0
   const note = (kind, value) => report.push({file, kind, value})
+  // Android's built-in button renders its own frame and text. Use a native
+  // view for custom controls so images and composed icon slots survive.
+  // Keep platform buttons with open-type (privacy, share) intact.
+  function adaptControl(entry) {
+    const { node } = entry
+    if (node.tag === 'scroll-view') {
+      for (const [key, direction] of [['scroll-y','vertical'],['scroll-x','horizontal']]) {
+        const attr = attribute(node, key)
+        if (attr) replace(attr.loc.start.offset + offset, attr.loc.end.offset + offset,
+          attribute(node, 'direction') ? '' : 'direction="' + direction + '"')
+      }
+    }
+    if (node.tag !== 'button' || attribute(node,'open-type') || binding(node,'open-type') || attribute(node,'form-type')) return
+    entry.control = true
+    entry.classes.push('tn-control')
+    const start = node.loc.start.offset + offset + 1
+    replace(start, start + 6, attribute(node, 'role') ? 'view' : 'view role="button"')
+    if (!node.isSelfClosing) {
+      const close = node.loc.end.offset + offset - '</button>'.length
+      replace(close, close + '</button>'.length, '</view>')
+    }
+    const disabled = binding(node, 'disabled')
+    if (!disabled) return
+    const flag = disabled.exp.content
+    entry.conditions.push("'tn-disabled':(" + flag + ")")
+    replace(disabled.loc.start.offset + offset, disabled.loc.end.offset + offset,
+      binding(node,'aria-disabled') ? '' : ':aria-disabled="' + flag.replaceAll('"','&quot;') + '"')
+    for (const handler of node.props.filter(p => p.name === 'on' && ['click','tap'].includes(p.arg?.content) && p.exp)) {
+      const exp = handler.exp
+      const run = /^[\w$.]+$/.test(exp.content) ? exp.content + '($event)' : exp.content
+      replace(offset + exp.loc.start.offset, offset + exp.loc.end.offset,
+        ('!(' + flag + ') && (' + run + ')').replaceAll('"','&quot;'))
+    }
+  }
   function visit(node, parent) {
     if (node.type === 1 && tags.has(node.tag)) {
       const names = className(node)?.content.split(/\s+/) || []
       const entry = { node, parent, conditions: [], names, classes: ['tn-' + node.tag], children: [], bare: [] }
+      if (android) adaptControl(entry)
       nodes.push(entry)
       parent = entry
       for (const child of node.children) {
         if (child.type === 1 && child.tag !== 'template') entry.children.push(child)
-        if (android && node.tag === 'view' && (child.type === 5 || (child.type === 2 && child.content.trim()))) {
+        if (android && (node.tag === 'view' || entry.control) && (child.type === 5 || (child.type === 2 && child.content.trim()))) {
           const { start, end, source: raw } = child.loc
           const id = 'tn-label-' + nodes.length
           if (entry.bare.length && entry.bare.at(-1).end === start.offset + offset) {
@@ -53,7 +96,7 @@ export function adaptView(source, file, platform, report = []) {
             last.end = end.offset + offset
             last.value = last.value.slice(0,-7) + raw + '</text>'
           } else {
-            replace(start.offset + offset, end.offset + offset, '<text class="tn-text '+id+'">'+raw+'</text>')
+            replace(start.offset + offset, end.offset + offset, '<text class="tn-text '+(entry.control ? 'tn-control-label ' : '')+id+'">'+raw+'</text>')
             entry.bare.push(edits.at(-1))
           }
           entry.label = id
@@ -70,12 +113,27 @@ export function adaptView(source, file, platform, report = []) {
     byNode.get(parent.children.at(-1))?.classes.push('tn-last')
   }
   const extra = []
+  const defaults = []
+  // Keep the safe-area header outside the scrollable body on native pages.
+  // Pages with their own viewport (chat, reader, water, home) own scrolling.
+  const shell = android && nodes.find(n => !n.parent && n.names.includes('shell'))
+  if (shell) {
+    shell.classes.push('tn-page')
+    const header = shell.children[0]
+    if (header?.tag === 'SubpageHeader' && !shell.children.some(n => n.tag === 'scroll-view' && !attribute(n, 'scroll-x') && attribute(n,'direction')?.value?.content !== 'horizontal')) {
+      const start = header.loc.end.offset + offset
+      const end = shell.node.loc.end.offset + offset - '</view>'.length
+      replace(start, start, '\n<scroll-view class="tn-page-scroll" direction="vertical" :show-scrollbar="false"><view class="tn-page-content">\n')
+      replace(end, end, '\n</view></scroll-view>\n')
+      shell.scrolling = true
+    }
+  }
   const emit = (name, body) => { if (body) extra.push('.'+name+'{'+body+'}') }
   // Apply spacing to direct children only. Use narrow-screen widths for the
   // fixed columns and let each team's name use the available space.
   function layout(rule, entry) {
-    const flow = get(rule,'flex-direction') || 'column'
     const grid = get(rule,'grid-template-columns')
+    const flow = grid ? 'row' : get(rule,'flex-direction') || entry.flow || 'column'
     const gap = (get(rule,'gap') || get(rule, flow === 'row' ? 'column-gap' : 'row-gap') || '').split(' ')
     const gapSize = gap[1] || gap[0]
     const cols = gridWidths[entry.names.find(name => gridWidths[name])] || []
@@ -84,7 +142,9 @@ export function adaptView(source, file, platform, report = []) {
     const wrap = repeat && (entry.children.length > count || entry.children.some(c => c.props.some(p => p.name === 'for')))
     if (wrap && !get(rule,'flex-wrap')) add(rule,'flex-wrap','wrap')
     if (grid && !get(rule,'flex-direction')) add(rule,'flex-direction','row')
-    for (const [i, child] of entry.children.entries()) {
+    let i = -1
+    for (const child of entry.children) {
+      if (!child.props.some(p => p.name === 'else' || p.name === 'else-if')) i++
       const item = byNode.get(child)
       if (!item) continue
       const generated = 'tn-layout-' + extra.length
@@ -162,7 +222,6 @@ export function adaptView(source, file, platform, report = []) {
     css.walkRules(rule => {
       if (rule.parent.type === 'atrule' && rule.parent.name === 'keyframes') return
       const original = rule.selectors
-      const matched = nodes.filter(entry => original.some(selector => entry.names.some(name => selector === '.' + name)))
       const selectors = []
       for (let selector of original) {
         if (!android && /::|:deep\(/.test(selector)) { selectors.push(selector); continue }
@@ -177,11 +236,32 @@ export function adaptView(source, file, platform, report = []) {
       if (!selectors.length) { rule.remove(); return }
       rule.selectors = selectors
       if (!android) return
+      const matched = nodes.filter(entry => selectors.some(selector => matchPart(entry, selector)?.length === 0))
+      if (shell && selectors.includes('.shell')) {
+        // An auto margin makes the root measure to its widest descendant.
+        // Let the viewport bound the root, and pad inside that width.
+        rule.walkDecls(/^margin$|^max-width$/, d => d.remove())
+        if (shell.scrolling) rule.walkDecls(/^padding(?:-bottom)?$/, d => d.remove())
+      }
       for (const entry of matched) {
+        entry.flow = get(rule,'flex-direction') || entry.flow
         if (rule.nodes.some(n => /^(?:grid-template-columns|(?:column-|row-)?gap)$/.test(n.prop))) layout(rule,entry)
       }
       rule.walkDecls(d => {
         const {prop, value} = d
+        d.value = value.replace(/var\(--(?:tabs|subpage|chat)-[\w-]+,\s*([^()]+)\)/g, '$1')
+        if (prop === 'font-weight' && /^\d+$/.test(value)) d.value = +value >= 550 ? 'bold' : 'normal'
+        if (prop === 'flex' && value === 'none') {
+          d.prop = 'flex-shrink'
+          d.value = '0'
+        }
+        if (prop === 'flex' && /^\d+(?:\.\d+)?\s+\d+\s+/.test(value)) {
+          const [grow, shrink, basis] = value.split(/\s+/)
+          d.prop = 'flex-grow'
+          d.value = grow
+          add(rule, 'flex-shrink', shrink)
+          if (basis !== 'auto') add(rule, 'flex-basis', basis)
+        }
         if (prop === 'display' && value !== 'none') {
           d.value = 'flex'
           return
@@ -236,8 +316,13 @@ export function adaptView(source, file, platform, report = []) {
           d.remove()
         }
       })
-      const text = rule.nodes.filter(n=>textProps.test(n.prop)).map(n=>n.prop+':'+n.value).join(';')
-      if (text) for (const entry of matched) if (entry.label) emit(entry.label,text)
+      const text = rule.nodes.filter(n=>textProps.test(n.prop))
+      for (const entry of matched) {
+        if (entry.node.tag === 'text' && get(rule, 'white-space') === 'nowrap') entry.limit ||= '1'
+        if (!text.length) continue
+        entry.typography ||= new Map()
+        for (const item of text) entry.typography.set(item.prop,item.value)
+      }
     })
     return css.toString()
   }
@@ -252,6 +337,38 @@ export function adaptView(source, file, platform, report = []) {
     } else replace(style.loc.start.offset, style.loc.end.offset, css)
   }
 
+  if (android) {
+    defaults.push(nativeDefaults)
+    // Native views do not pass type styles to text children. Resolve only
+    // static declarations. Explicit text/active styles have higher priority.
+    for (const [index, entry] of nodes.entries()) {
+      if (entry.node.tag !== 'text' && !entry.label) continue
+      const declarations = new Map()
+      for (let owner = entry.label ? entry : entry.parent; owner; owner = owner.parent) {
+        for (const [key,value] of owner.typography || []) {
+          if (declarations.has(key) || (!entry.label && entry.typography?.has(key))) continue
+          if (!/^(color|font-size|font-weight|text-align|line-height)$/.test(key)) continue
+          if (key === 'line-height' && value.includes('px') && owner !== entry && !owner.control) continue
+          declarations.set(key,value)
+        }
+      }
+      for (const [prop,value] of [['color','#494032'],['font-size','14px']]) {
+        if (!declarations.has(prop) && !entry.typography?.has(prop)) declarations.set(prop,value)
+      }
+      if (!declarations.size) continue
+      const name = entry.label || 'tn-type-' + index
+      if (!entry.label) entry.classes.push(name)
+      defaults.push('.'+name+'{'+[...declarations].map(([k,v])=>k+':'+v).join(';')+'}')
+    }
+    if (shell) {
+      emit('tn-page','width:100%;min-width:0;min-height:0;flex:1;align-self:center;margin:0;box-sizing:border-box;background-color:#faf8f2')
+      if (shell.scrolling) {
+        emit('tn-page','max-width:640px;padding:0 18px')
+        emit('tn-page-scroll','height:0;flex:1;align-self:stretch;min-width:0')
+        emit('tn-page-content','min-width:0;padding-bottom:calc(44px + var(--uni-safe-area-inset-bottom))')
+      }
+    }
+  }
   for (const entry of nodes) {
     const {node,classes,limit,conditions} = entry
     if (conditions.length) {
@@ -268,10 +385,19 @@ export function adaptView(source, file, platform, report = []) {
       replace(start,start,' max-lines="'+limit+'"')
     }
     const attr = className(node)
-    const at = offset + (attr ? attr.loc.end.offset-1 : node.loc.start.offset+1+node.tag.length)
-    replace(at, at, attr ? ' ' + classes.join(' ') : ' class="'+classes.join(' ')+'"')
+    // Vapor applies static classes left to right. Keep defaults before the
+    // component's own classes and resolved descendant overrides after them.
+    const base = classes.filter(c => !/^tn-(scope|layout)-/.test(c))
+    const overrides = [...classes.filter(c => c.startsWith('tn-scope-')), ...classes.filter(c => c.startsWith('tn-layout-'))]
+    const at = offset + (attr ? attr.loc.start.offset+1 : node.loc.start.offset+1+node.tag.length)
+    if (attr) {
+      replace(at, at, base.join(' ') + ' ')
+      const end = offset + attr.loc.end.offset-1
+      if (overrides.length) replace(end, end, ' ' + overrides.join(' '))
+    } else replace(at, at, ' class="'+[...base,...overrides].join(' ')+'"')
   }
   for (const {start,end,value} of edits.sort((a,b)=>b.start-a.start)) source = source.slice(0,start)+value+source.slice(end)
+  if (defaults.length) source = '<style scoped>\n'+defaults.join('\n')+'\n</style>\n'+source
   if (extra.length) source += '\n<style scoped>\n'+extra.join('\n')+'\n</style>\n'
   const check = parse(source,{filename:file})
   if (check.errors.length) throw new Error(file + ': ' + check.errors[0].message)

@@ -9,8 +9,8 @@ const emit = defineEmits<{ action: [] }>()
 <template>
   <view class="action-list-row">
     <view class="row-copy">
-      <text class="row-title">{{ title }}</text>
-      <text v-if="metadata" class="row-metadata">{{ metadata }}</text>
+      <text class="row-title" max-lines="1">{{ title }}</text>
+      <text v-if="metadata" class="row-metadata" max-lines="1">{{ metadata }}</text>
     </view>
     <button class="row-action" :disabled="disabled" @click="emit('action')">{{ actionLabel }}</button>
   </view>

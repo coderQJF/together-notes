@@ -4,6 +4,9 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 export interface JellyTabOption {
   key: string
   label: string
+  icon?: string
+  activeIcon?: string
+  badge?: number
 }
 
 const props = withDefaults(defineProps<{
@@ -12,10 +15,14 @@ const props = withDefaults(defineProps<{
   ariaLabel?: string
   disabled?: boolean
   compact?: boolean
+  dock?: boolean
+  dark?: boolean
 }>(), {
   ariaLabel: '切换内容',
   disabled: false,
   compact: false,
+  dock: false,
+  dark: false,
 })
 
 const emit = defineEmits<{
@@ -28,8 +35,8 @@ let jellyTimer: ReturnType<typeof setTimeout> | undefined
 
 const activeIndex = computed(() => Math.max(0, props.options.findIndex(option => option.key === props.modelValue)))
 const indicatorStyle = computed(() => ({
-  width: `calc((100% - 8px) / ${Math.max(1, props.options.length)})`,
-  transform: `translate3d(${activeIndex.value * 100}%, 0, 0)`,
+  width: `${100 / Math.max(1, props.options.length)}%`,
+  transform: `translateX(${activeIndex.value * 100}%)`,
 }))
 
 watch(() => props.modelValue, (next, previous) => {
@@ -54,38 +61,72 @@ onBeforeUnmount(() => { if (jellyTimer) clearTimeout(jellyTimer) })
 </script>
 
 <template>
-  <view class="jelly-tabs" :class="{ compact }" role="tablist" :aria-label="ariaLabel">
-    <view class="indicator-track" :style="indicatorStyle">
-      <view class="indicator" :class="jellyDirection ? `jelly-${jellyDirection}` : ''" />
+  <view class="jelly-tabs" :class="{ dock: dock, 'dark-tabs': dark }" role="tablist" :aria-label="ariaLabel">
+    <view class="tab-row">
+      <view v-if="options.length" class="indicator-track" :style="indicatorStyle">
+        <view class="indicator" :class="{ 'jelly-left': jellyDirection === 'left', 'jelly-right': jellyDirection === 'right', 'dock-indicator': dock, 'dark-indicator': dark }" />
+      </view>
+      <button
+        v-for="option in options"
+        :key="option.key"
+        class="tab-button"
+        :class="{ 'tab-compact': compact, 'tab-disabled': disabled, 'dock-tab': dock }"
+        hover-class="none"
+        role="tab"
+        :disabled="disabled"
+        :aria-label="dock && option.badge ? option.label + '，' + option.badge + ' 条未读' : option.label"
+        :aria-current="dock && modelValue === option.key ? 'page' : undefined"
+        :aria-selected="modelValue === option.key"
+        @click="select(option.key)"
+      >
+        <view v-if="dock && option.icon" class="tab-icon-wrap">
+          <image class="nav-icon" :src="modelValue === option.key && option.activeIcon ? option.activeIcon : option.icon" mode="aspectFit" />
+          <view v-if="option.badge" class="nav-badge" :class="{ 'badge-active': modelValue === option.key }">
+            <text class="badge-count">{{ option.badge > 99 ? '99+' : option.badge }}</text>
+          </view>
+        </view>
+        <text
+          class="tab-label"
+          :class="{ 'label-active': !dock && modelValue === option.key, 'label-compact': compact, 'nav-label': dock, 'nav-selected': dock && modelValue === option.key, 'dark-label': dark, 'dark-selected': dark && modelValue === option.key }"
+          max-lines="1"
+        >{{ option.label }}</text>
+      </button>
     </view>
-    <button
-      v-for="option in options"
-      :key="option.key"
-      hover-class="none"
-      role="tab"
-      :disabled="disabled"
-      :aria-selected="modelValue === option.key"
-      :class="{ active: modelValue === option.key }"
-      @click="select(option.key)"
-    >
-      <text>{{ option.label }}</text>
-    </button>
   </view>
 </template>
 
 <style scoped>
-.jelly-tabs{position:relative;display:flex;flex-direction:row;align-items:stretch;width:100%;padding:4px;overflow:hidden;border:1px solid var(--tabs-border,#e5dece);border-radius:16px;background:var(--tabs-background,#fff);box-sizing:border-box}
-.indicator-track{position:absolute;z-index:0;top:4px;bottom:4px;left:4px;box-sizing:border-box;pointer-events:none;transition:transform 480ms cubic-bezier(.22,1.28,.36,1);will-change:transform}
-.indicator{width:100%;height:100%;border-radius:12px;background:var(--tabs-indicator,#494032);box-shadow:0 4px 12px rgba(73,64,50,.12)}
-.indicator.jelly-right{transform-origin:left center;animation:jelly-stretch 500ms cubic-bezier(.22,1,.36,1)}
-.indicator.jelly-left{transform-origin:right center;animation:jelly-stretch 500ms cubic-bezier(.22,1,.36,1)}
-.jelly-tabs button{position:relative;z-index:1;display:flex;flex-direction:row;align-items:center;justify-content:center;min-width:0;height:46px;min-height:46px;flex:1;margin:0;padding:0 7px;border:0;border-radius:12px;background:transparent;color:var(--tabs-text,#6f6555);font-size:13px;line-height:normal;box-sizing:border-box;transition:color 180ms ease}
-.jelly-tabs button::after{border:0}
-.jelly-tabs button text{display:block;overflow:hidden;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
-.jelly-tabs button.active{background:transparent;color:var(--tabs-active-text,#fff9e9)}
-.jelly-tabs button:active{opacity:.86}
-.jelly-tabs button[disabled]{opacity:.48}
-.jelly-tabs.compact button{height:44px;min-height:44px;font-size:12px}
-.jelly-tabs.compact .indicator-track{height:44px;bottom:auto}
+.jelly-tabs{display:flex;flex-direction:column;align-self:stretch;flex-shrink:0;min-width:0;padding:4px;overflow:hidden;border:1px solid var(--tabs-border,#e5dece);border-radius:16px;background-color:var(--tabs-background,#fff);box-sizing:border-box}
+/* The indicator and the targets share the same inner width on all renderers. */
+.tab-row{position:relative;display:flex;flex-direction:row;align-items:stretch;min-width:0}
+.indicator-track{position:absolute;z-index:0;top:0;bottom:0;left:0;pointer-events:none;transition:transform 480ms cubic-bezier(.22,1.28,.36,1);will-change:transform}
+.indicator{width:100%;height:100%;border-radius:12px;background-color:var(--tabs-indicator,#494032);box-shadow:0 4px 12px rgba(73,64,50,.12)}
+.jelly-right{transform-origin:left center;animation:jelly-stretch 500ms cubic-bezier(.22,1,.36,1)}
+.jelly-left{transform-origin:right center;animation:jelly-stretch 500ms cubic-bezier(.22,1,.36,1)}
+.tab-button{position:relative;z-index:1;display:flex;flex-direction:row;align-items:center;justify-content:center;min-width:0;height:46px;min-height:44px;flex:1;margin:0;padding:0 4px;border:0;border-radius:12px;background-color:transparent;box-sizing:border-box}
+.tab-button::after{border:0}
+.tab-button:active{opacity:.86}
+.tab-compact{height:44px}
+.tab-disabled{opacity:.6}
+.tab-label{display:block;min-width:0;flex-shrink:1;overflow:hidden;text-align:center;line-height:20px;font-size:13px;color:var(--tabs-text,#6f6555);text-overflow:ellipsis;white-space:nowrap;transition:color 180ms ease}
+.label-active{color:var(--tabs-active-text,#fff9e9)}
+.label-compact{font-size:12px}
+.dark-tabs{background-color:#343530;border-color:#545449}
+.dark-indicator{background-color:#d8c17e}
+.dark-label{color:#bebbb0}
+.dark-selected{color:#25251e}
+.dock{flex:1;height:58px;padding:7px;border-width:0;border-radius:29px;background-color:#494032;box-shadow:0 10px 24px rgba(73,64,50,.12)}
+.dock-indicator{border-radius:22px;background-color:#f7e7ad}
+.dock-tab{height:44px;min-width:44px;padding:0 2px;border-radius:22px}
+.tab-icon-wrap{position:relative;display:flex;flex-direction:row;align-items:center;justify-content:center;flex-shrink:0;overflow:visible;width:20px;height:44px;margin-right:4px}
+.nav-icon{display:block;flex-shrink:0;width:20px;height:20px}
+.nav-label{font-size:13px;color:#fff9e9}
+.nav-selected{color:#494032}
+.nav-badge{position:absolute;z-index:1;top:3px;right:-4px;display:flex;flex-direction:row;justify-content:center;align-items:center;min-width:17px;height:17px;padding:0 3px;border:2px solid #494032;border-radius:9px;background-color:#b84c3c;box-sizing:border-box}
+.badge-active{border-color:#f7e7ad}
+.badge-count{font-size:9px;font-weight:600;line-height:13px;white-space:nowrap;color:#fff}
+/* #ifdef APP-ANDROID */
+.indicator,.dock{box-shadow:none}
+/* #endif */
 @keyframes jelly-stretch{0%{transform:scaleX(1) scaleY(1)}38%{transform:scaleX(1.2) scaleY(.9)}68%{transform:scaleX(.94) scaleY(1.04)}84%{transform:scaleX(1.03) scaleY(.98)}100%{transform:scaleX(1) scaleY(1)}}
 </style>

@@ -3,6 +3,7 @@ import { computed, nextTick, ref } from 'vue'
 import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import SubpageHeader from '../../components/SubpageHeader.uvue'
 import ActionListRow from '../../components/ActionListRow.uvue'
+import ActionIcon from '../../components/ActionIcon.uvue'
 import { listCloudNovels, type CloudNovelSummary } from '../../services/api'
 import { getCachedReaderCatalog } from '../../services/reader-cloud'
 import { ensureReaderVipAccess } from '../../services/reader-access'
@@ -199,7 +200,11 @@ onShow(() => { navigationCommitted = false; void checkAccess() })
     <template v-else-if="accessGranted">
       <view class="library-heading">
         <view class="library-title"><text class="page-title">我的书架</text><text class="book-count">{{ books.length }} 本</text></view>
-        <button class="add-book" :disabled="importing" hover-class="button-pressed" @click="importBook"><view v-if="importing" class="mini-spinner" /><text v-else class="mini-glyph">+</text><text class="add-label">{{ importing ? '处理中' : '导入 TXT' }}</text></button>
+        <button class="add-book" :disabled="importing" hover-class="button-pressed" @click="importBook">
+          <view v-if="importing" class="mini-spinner" />
+          <ActionIcon v-else kind="add" color="#fff9e9" :size="15" />
+          <text class="add-label">{{ importing ? '处理中' : '导入 TXT' }}</text>
+        </button>
       </view>
       <text class="subtitle">云端书籍会缓存已读内容，并提前准备后续章节；也可以导入手机里的 TXT。阅读进度会保存在当前设备。</text>
 
@@ -214,7 +219,7 @@ onShow(() => { navigationCommitted = false; void checkAccess() })
 
       <view v-if="importing && importState" class="import-card" role="status" aria-live="polite">
         <view class="import-card-heading"><text>导入进度</text><text>第 {{ importStep }} / 5 步</text></view>
-        <text class="import-title">{{ importTitle }}</text>
+        <text class="import-title" max-lines="1">{{ importTitle }}</text>
         <text class="import-detail">{{ importDetail }}</text>
         <view class="import-track"><view class="import-fill" :style="{ width: `${importPercent}%` }" /></view>
         <text class="import-hint">读取较大的文件时可以继续停留在此页，超过时限会自动给出错误提示。</text>
@@ -234,8 +239,14 @@ onShow(() => { navigationCommitted = false; void checkAccess() })
       <view v-for="book in orderedBooks" :key="book.id" class="book-card" hover-class="card-pressed" role="button" :aria-label="`${book.title}，${chapterLabel(book)}`" @click="openBook(book)">
         <view class="book-cover"><view class="cover-line short" /><view class="cover-line" /><view class="cover-line" /></view>
         <view class="book-main">
-          <view class="book-top"><view class="book-label"><text class="book-title">{{ book.title }}</text><text class="book-author">{{ book.author }}</text></view><button class="book-menu" aria-label="删除这本书" @click.stop="removeBook(book)"><view class="menu-dot"/><view class="menu-dot"/><view class="menu-dot"/></button></view>
-          <text class="chapter-label">{{ chapterLabel(book) }}</text>
+          <view class="book-top">
+            <view class="book-label">
+              <text class="book-title" max-lines="1">{{ book.title }}</text>
+              <text class="book-author" max-lines="1">{{ book.author }}</text>
+            </view>
+            <button class="book-menu" aria-label="删除这本书" @click.stop="removeBook(book)"><view class="menu-dot"/><view class="menu-dot"/><view class="menu-dot"/></button>
+          </view>
+          <text class="chapter-label" max-lines="1">{{ chapterLabel(book) }}</text>
           <view class="progress-track"><view class="progress-fill" :style="{ width: `${progress(book)}%` }" /></view>
         </view>
       </view>
@@ -256,8 +267,18 @@ onShow(() => { navigationCommitted = false; void checkAccess() })
 .library-heading, .library-title, .add-book, .cloud-heading, .cloud-title,
 .import-card-heading, .error-card, .book-card, .book-top, .book-menu { flex-direction: row; }
 .page-title, .section-title, .book-title { color: #3e382d; }
-.book-label, .error-message { flex: 1; }
-.mini-glyph { color: #fff9e9; font-size: 18px; }
-.add-label { color: #fff9e9; font-size: 12px; }
+.library-title, .book-label, .error-message { flex: 1; }
+.book-count, .import-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.book-count { flex-shrink: 1; }
+.mini-spinner { width: 15px; height: 15px; box-sizing: border-box; }
+.add-label { color: #fff9e9; font-size: 12px; line-height: 18px; }
+.empty-label { color: #786d5b; text-align: center; }
+.source-title, .source-caption { line-height: 20px; }
 .source-caption { font-size: 11px; color: #786d5b; }
+/* #ifdef APP */
+.page-title { font-size: 25px; line-height: 34px; }
+.book-top { flex: 1; }
+.book-menu { flex-shrink: 0; }
+.chapter-label { margin-top: 8px; line-height: 16px; }
+/* #endif */
 </style>

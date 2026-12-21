@@ -33,7 +33,9 @@ cpSync('index.html', join(project, 'index.html'))
 if (reader) {
   const pages = join(project,'pages.json')
   const config = read(pages).replace(/\/\/ #ifdef APP-ANDROID(?=\s*\{\s*"path": "pages\/library\/library")/, '// #ifdef H5')
-  writeFileSync(pages,config)
+  // Limit the reader fixture to its own two routes. The native game player
+  // and its web-view dependencies do not belong in the mobile Web preview.
+  writeFileSync(pages,config.replace(/(?=\s*\{\s*"path": "pages\/games\/games")/, '\n    // #endif\n    // #ifdef APP-ANDROID\n'))
 }
 if (target === 'h5') writeFileSync(join(project, '.vapor'), '')
 const report = []

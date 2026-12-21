@@ -12,7 +12,8 @@ const props = withDefaults(defineProps<{
   selectionLabel?: string
   butter?: boolean
   completed?: boolean
-}>(), { selecting: false, selected: false, locked: false, disabled: false, selectionLabel: '', butter: false, completed: false })
+  hasAction?: boolean
+}>(), { selecting: false, selected: false, locked: false, disabled: false, selectionLabel: '', butter: false, completed: false, hasAction: true })
 const emit = defineEmits<{ hold: []; activate: []; toggle: [] }>()
 const pressed = ref(false), rebounding = ref(false)
 let reboundTimer: ReturnType<typeof setTimeout> | undefined
@@ -65,7 +66,7 @@ onUnmounted(() => { cancel(); unregister(); clearTimeout(reboundTimer) })
     <slot name="meta" />
     <view class="selectable-card-row">
      <view class="selectable-card-content"><slot /></view>
-     <view class="selectable-card-action">
+     <view v-if="selecting || hasAction" class="selectable-card-action">
       <button
         v-if="selecting"
         class="selection-toggle"
