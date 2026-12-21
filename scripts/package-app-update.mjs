@@ -1,19 +1,12 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { readVerifiedAppBuild } from './verify-app-build.mjs'
 
 const appDirectory = resolve('dist/build/app')
 const outputDirectory = resolve('dist/build/h5/app-updates')
-const packageJson = JSON.parse(await readFile(resolve('package.json'), 'utf8'))
-const manifest = JSON.parse(await readFile(resolve('src/manifest.json'), 'utf8'))
-const updateConfig = JSON.parse(await readFile(resolve('app-update.json'), 'utf8'))
-const appId = String(manifest.appid || '')
-const version = String(packageJson.version || '')
-
-if (!/^__UNI__[A-Z0-9]{6,32}$/i.test(appId)) throw new Error('无效的 DCloud AppID')
-if (version !== String(manifest.versionName || '')) throw new Error('package.json 与 manifest.json 版本不一致')
-await stat(resolve(appDirectory, 'manifest.json'))
+const { appId, version, updateConfig } = await readVerifiedAppBuild()
 await mkdir(outputDirectory, { recursive: true })
 
 const finalName = `${appId}-${version}.wgt`
@@ -35,6 +28,7 @@ const bytes = await readFile(finalPath)
 const latest = {
   appId,
   resourceVersion: version,
+  compilerVersion: updateConfig.nativeRuntimeVersion,
   nativeMinVersion: String(updateConfig.nativeMinVersion || version),
   wgtUrl: `/app-updates/${finalName}`,
   sha256: createHash('sha256').update(bytes).digest('hex'),
