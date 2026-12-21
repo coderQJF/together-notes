@@ -62,8 +62,39 @@ ln -sfn "$release_dir" "$app_root/current.next"
 mv -Tf "$app_root/current.next" "$app_root/current"
 
 systemctl restart together-notes.service
+
+# Check the same HTTPS paths used by the app, through the local Nginx listener.
+# Report packaging or routing issues separately from API health and rollback.
+verify_app_update() {
+  /opt/node-v24/bin/node --input-type=module - "$release_dir/dist/build/h5" <<'CHECK_UPDATE'
+import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import assert from 'node:assert/strict'
+
+const host = 'notes.coder-f-nowork.cn'
+const get = path => execFileSync('curl', [
+  '-fsS', '--max-time', '20', '--noproxy', '*', '--resolve', host + ':443:127.0.0.1',
+  'https://' + host + path
+], { maxBuffer: 64 * 1024 * 1024 })
+const path = '/app-updates/latest.json'
+const manifest = readFileSync(process.argv[2] + path)
+assert(get(path).equals(manifest), 'Served app update metadata differs from the release')
+const update = JSON.parse(manifest)
+assert.match(update.appId, /^__UNI__[A-Z0-9]+$/i)
+assert.match(update.resourceVersion, /^\d+\.\d+\.\d+$/)
+assert.equal(update.wgtUrl, '/app-updates/' + update.appId + '-' + update.resourceVersion + '.wgt')
+const bytes = get(update.wgtUrl)
+assert.equal(bytes.length, update.size)
+assert.equal(createHash('sha256').update(bytes).digest('hex'), update.sha256)
+console.log('WGT verified via HTTPS', update.wgtUrl, 'nativeMinVersion', update.nativeMinVersion,
+  'bytes', bytes.length, 'sha256', update.sha256)
+CHECK_UPDATE
+}
+
 for attempt in $(seq 1 30); do
   if curl -fsS http://127.0.0.1:8787/api/health >/dev/null; then
+    verify_app_update || echo 'WARNING: app update verification failed; check HTTPS and package delivery' >&2
     rm -f "$archive"
     find "$app_root/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' \
       | sort -nr | awk 'NR > 5 { sub(/^[^ ]+ /, ""); print }' \
