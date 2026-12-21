@@ -1,10 +1,3 @@
-// Check compiler plugins with the module loader so the first failing import is visible.
-import { createRequire } from 'node:module'
-const load = createRequire(import.meta.url)
-for (const name of ['@dcloudio/uts','@dcloudio/uni-uts-v1']) {
-  console.log('Loading UTS package',name,load.resolve(name))
-  try { load(name) } catch (error) { console.error(error.stack) }
-}
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 

@@ -9,7 +9,7 @@
     "prebuild:mp-weixin": "node scripts/configure-wechat.mjs",
     "build:mp-weixin": "uni build -p mp-weixin",
     "postbuild:mp-weixin": "node scripts/verify-no-app-game-runtime.mjs mp-weixin && node scripts/verify-mp-cards.mjs",
-    "prebuild:app": "node scripts/configure-app.mjs",
+    "prebuild:app": "node -e \"require('@dcloudio/uni-uts-v1')\" && node scripts/configure-app.mjs",
     "build:app": "uni build -p app",
     "postbuild:app": "node scripts/verify-no-app-game-runtime.mjs app && node scripts/verify-app-build.mjs",
     "package:app-update": "node scripts/package-app-update.mjs",
