@@ -160,7 +160,7 @@ onLoad(() => loadNews())
 
       <view v-if="payload.topics.length" class="trending">
         <text class="trending-label">正在关注</text>
-        <scroll-view scroll-x :show-scrollbar="false" class="trend-scroll scrollbar-hidden">
+        <scroll-view scroll-x enhanced :show-scrollbar="false" class="trend-scroll scrollbar-hidden">
           <view class="trend-row">
             <button v-for="(topic, index) in payload.topics" :key="topic" class="trend-chip" hover-class="none" :class="{ active: selectedTopic === topic, 'trend-spaced': index > 0 }" :aria-pressed="selectedTopic === topic" @click="selectTopic(topic)">
               <text class="trend-label" max-lines="1"># {{ topic }}</text>

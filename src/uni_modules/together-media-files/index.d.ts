@@ -1,10 +1,3 @@
-// The shared @dcloudio/types package omits this uni-app x filesystem API.
-declare global {
-  interface Uni {
-    convert2AbsFullPath(inputPath: string): string
-  }
-}
-
 export function importReaderText(
   path: string,
   progress: (bytes: number, decoding: boolean) => void,
@@ -17,6 +10,16 @@ export function saveGameFile(
   expectedSha: string,
   cloud: boolean,
   progress: (bytes: number) => void,
+  complete: (error: string, absolutePath: string, size: number, sha256: string) => void
+): void
+
+export function onGameFileProgress(callback: (id: string, percent: number) => void): void
+export function downloadGameFile(
+  id: string,
+  url: string,
+  token: string,
+  expectedSize: number,
+  expectedSha: string,
   complete: (error: string, absolutePath: string, size: number, sha256: string) => void
 ): void
 

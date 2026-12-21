@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { chatNotice, isTransientChatError, waitForImage } from '../src/features/ai-chat/requests.ts'
+import { chatNotice, chatSendBody, isTransientChatError, waitForImage } from '../src/features/ai-chat/requests.ts'
+import { imageIntent } from '../src/features/ai-chat/image-intent.ts'
 
 const thread = { id: 'thread', messages: [], title: '画一只小狗', updatedAt: 1 }
 const done = { state: 'done', thread }
+
+test('photo questions and edits include only the chosen image and no undefined native fields', () => {
+  const model = 'gpt-5.4-mini'
+  const image = { data: 'fixture', mime: 'image/jpeg', preview: 'file:///local/preview.jpg' }
+  const upload = { data: image.data, mime: image.mime }
+  const requestId = 'draw-test-request'
+  const text = '生成动漫图'
+  const draw = { text, model, draw: true, async: true, requestId }
+  assert.equal(imageIntent(text, { hasPhoto: true }), true)
+  const body = chatSendBody({ text, model, image, attempt: { requestId, referenceId: undefined } })
+  assert.deepEqual(body, { ...draw, image: upload })
+  const attempt = { requestId, referenceId: 'previous' }
+  assert.deepEqual(chatSendBody({ text, model, image, attempt, threadId: thread.id }),
+    { ...draw, threadId: thread.id, image: upload })
+  assert.deepEqual(chatSendBody({ text, model, attempt, threadId: thread.id }),
+    { ...draw, threadId: thread.id, referenceId: 'previous' })
+  assert.deepEqual(chatSendBody({ text, model, attempt: { requestId } }), draw)
+  for (const question of ['这张照片里有什么？', '']) {
+    assert.equal(imageIntent(question, { hasPhoto: true }), false)
+    assert.deepEqual(chatSendBody({ text: question, model, image }), { text: question, model, image: upload })
+  }
+})
 
 test('chat surfaces precise errors independently of HTTP status and transport text', () => {
   const expected = {

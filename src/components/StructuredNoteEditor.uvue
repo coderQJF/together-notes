@@ -3,6 +3,8 @@ import ActionIcon from './ActionIcon.uvue'
 import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { attachImages, uploadImagePath, type Attachment, type NoteBlock } from '../services/api'
 import { summarizeLedgerBlocks } from '../services/note-ledger'
+import { removePaperBlock } from '../services/note-blocks'
+import { isImageAttachment } from '../services/home-widget-rules'
 import { keyboardDockOffset, paperScrollTarget } from '../services/paper-layout'
 import HandwritingPad from './HandwritingPad.uvue'
 import ImageAttachmentGallery from './ImageAttachmentGallery.uvue'
@@ -32,32 +34,65 @@ function queueFieldVisibility() {
   clearTimeout(scrollTimer)
   scrollTimer = setTimeout(keepFieldVisible, 80)
 }
-function windowHeight() {
+// #ifdef APP-ANDROID
+// uni-app x Android returns a subscription id. Passing the callback to off()
+// instead causes a ClassCastException in the native keyboard bridge.
+let keyboardSubscription: number | undefined
+type PaperElement = {
+  scrollTop: number
+  scrollTo(x: number, y: number): void
+  getBoundingClientRect(): { top: number; bottom: number }
+}
+function nativeElement(id: string) {
+  return (uni as typeof uni & { getElementById?: (id: string) => PaperElement | null }).getElementById?.(id)
+}
+// #endif
+function windowHeight(): number {
   // #ifdef H5
-  return window.innerHeight
+  if (typeof window !== 'undefined') return window.innerHeight
   // #endif
-  // #ifndef H5
+  // #ifdef APP-ANDROID
+  // Android can resize the actual page before windowInfo changes. Measure the
+  // scroll viewport, which does not move with our fixed toolbar's bottom style.
+  const bottom = nativeElement('tn-page-scroll')?.getBoundingClientRect().bottom
+  if (bottom && bottom > 0) return bottom
+  // #endif
   return (typeof uni.getWindowInfo === 'function' ? uni.getWindowInfo() : uni.getSystemInfoSync()).windowHeight
-  // #endif
 }
 function keepFieldVisible() {
   if (!props.fullPage || !activeId.value || !keyboardOpen.value || handwritingOpen.value || formatOpen.value) return
-  const reveal = (field: { top: number; bottom: number }, toolbar: { top: number }, scrollTop: number, atEnd = caretAtEnd.value) => {
-    const safeTop = Math.max(80, Number(uni.getSystemInfoSync().statusBarHeight || 0) + 60)
+  const reveal = (field: { top: number; bottom: number }, toolbar: { top: number }, scrollTop: number, atEnd = caretAtEnd.value, viewportTop = 0) => {
+    const safeTop = viewportTop || Math.max(80, Number(uni.getSystemInfoSync().statusBarHeight || 0) + 60)
     if (!atEnd && field.bottom - field.top > toolbar.top - safeTop - 12) return
     const bottom = atEnd ? field.bottom : Math.min(field.bottom, field.top + 64)
     const target = paperScrollTarget(scrollTop, field.top, bottom, safeTop, toolbar.top - 12)
-    if (target !== null) uni.pageScrollTo({ scrollTop: target, duration: 0 })
+    if (target === null) return
+    // #ifdef APP-ANDROID
+    const scroll = nativeElement('tn-page-scroll')
+    if (scroll) { scroll.scrollTo(0, target); return }
+    // #endif
+    uni.pageScrollTo({ scrollTop: target, duration: 0 })
   }
   // #ifdef H5
-  const field = document.getElementById(`paper-${activeId.value}`)
-  const toolbar = field?.closest('.paper-editor')?.querySelector('.paper-toolbar')
-  const input = document.activeElement as HTMLTextAreaElement | null
-  const atEnd = caretAtEnd.value || (input?.tagName === 'TEXTAREA' && input.selectionEnd === input.value.length)
-  if (field && toolbar) reveal(field.getBoundingClientRect(), toolbar.getBoundingClientRect(), window.scrollY, atEnd)
-  return
+  if (typeof document !== 'undefined') {
+    const field = document.getElementById(`paper-${activeId.value}`)
+    const toolbar = field?.closest('.paper-editor')?.querySelector('.paper-toolbar')
+    const input = document.activeElement as HTMLTextAreaElement | null
+    const atEnd = caretAtEnd.value || (input?.tagName === 'TEXTAREA' && input.selectionEnd === input.value.length)
+    if (field && toolbar) reveal(field.getBoundingClientRect(), toolbar.getBoundingClientRect(), window.scrollY, atEnd)
+    return
+  }
   // #endif
   // #ifndef H5
+  // #ifdef APP-ANDROID
+  const container = nativeElement('tn-page-scroll')
+  const block = nativeElement(`paper-${activeId.value}`)
+  const dock = nativeElement('paper-toolbar')
+  if (container && block && dock) {
+    reveal(block.getBoundingClientRect(), dock.getBoundingClientRect(), container.scrollTop, caretAtEnd.value, container.getBoundingClientRect().top + 8)
+    return
+  }
+  // #endif
   const query = uni.createSelectorQuery().in(instance?.proxy)
   query.select(`#paper-${activeId.value}`).boundingClientRect()
   query.select('.paper-toolbar').boundingClientRect()
@@ -71,9 +106,15 @@ function keepFieldVisible() {
 }
 function syncKeyboardLayout() {
   const height = windowHeight()
-  baselineHeight = Math.max(baselineHeight, height)
+  baselineHeight = reportedKeyboard ? Math.max(baselineHeight, height) : height
   keyboardOpen.value = reportedKeyboard > 0
+  // #ifdef APP-ANDROID
+  const info = uni.getWindowInfo()
+  keyboardHeight.value = keyboardDockOffset(reportedKeyboard, baselineHeight, height, info.safeAreaInsets?.bottom, info.screenHeight)
+  // #endif
+  // #ifndef APP-ANDROID
   keyboardHeight.value = keyboardDockOffset(reportedKeyboard, baselineHeight, height)
+  // #endif
   void nextTick(queueFieldVisibility)
 }
 function keyboardChanged(event: { height: number }) {
@@ -108,11 +149,14 @@ function update(next: NoteBlock[]) { emit('update:blocks', next) }
 function patchBlock(id: string, patch: Partial<NoteBlock>) { update(props.blocks.map(block => block.id === id ? { ...block, ...patch } : block)) }
 function toggleTodo(id: string) { const block = props.blocks.find(item => item.id === id); if (block?.type === 'todo') patchBlock(id, { checked: !block.checked }) }
 function removeBlock(id: string) {
-  const next = props.blocks.filter(block => block.id !== id)
-  update(next)
-  if (activeId.value === id) { activeId.value = next[next.length - 1]?.id || ''; activeParagraph.value = '' }
+  if (busy.value || props.saving) return
+  const next = removePaperBlock(props.blocks, props.attachments, id)
+  update(next.blocks)
+  if (next.attachments !== props.attachments) emit('update:attachments', next.attachments)
+  if (activeId.value === id) { activeId.value = next.blocks[next.blocks.length - 1]?.id || ''; activeParagraph.value = '' }
 }
 function attachment(id?: string) { return props.attachments.find(item => item.id === id) }
+function hasImage(block: NoteBlock) { return Boolean(block.attachmentId && isImageAttachment(attachment(block.attachmentId)?.name || '')) }
 function paragraphCss(block: NoteBlock) { return { fontWeight: block.style?.bold ? '700' : '400', fontStyle: block.style?.italic ? 'italic' : 'normal', textDecoration: block.style?.underline ? 'underline' : 'none', textAlign: block.style?.align || 'left', color: block.style?.color || '#3e382d' } }
 
 function focusBlock(id: string, paragraph = false) {
@@ -225,8 +269,13 @@ onMounted(() => {
     activeParagraph.value = block.id
   } else activeParagraph.value = props.blocks.find(block => block.type === 'paragraph')?.id || ''
   // #ifndef H5
+  // #ifdef APP-ANDROID
+  keyboardSubscription = uni.onKeyboardHeightChange(keyboardChanged) as unknown as number
+  // #endif
+  // #ifndef APP-ANDROID
   uni.onKeyboardHeightChange(keyboardChanged)
-  uni.onWindowResize(scheduleLayout)
+  // #endif
+  if (typeof uni.onWindowResize === 'function') uni.onWindowResize(scheduleLayout)
   // #endif
   // #ifdef H5
   window.visualViewport?.addEventListener('resize', viewportChanged)
@@ -235,10 +284,17 @@ onMounted(() => {
 onUnmounted(() => {
   clearTimeout(layoutTimer)
   clearTimeout(scrollTimer)
-  clearTimeout(scrollTimer)
   // #ifndef H5
+  // #ifdef APP-ANDROID
+  if (typeof keyboardSubscription === 'number') {
+    const unsubscribe = uni.offKeyboardHeightChange as unknown as (id: number) => void
+    unsubscribe(keyboardSubscription)
+  }
+  // #endif
+  // #ifndef APP-ANDROID
   uni.offKeyboardHeightChange(keyboardChanged)
-  uni.offWindowResize(scheduleLayout)
+  // #endif
+  if (typeof uni.offWindowResize === 'function') uni.offWindowResize(scheduleLayout)
   // #endif
   // #ifdef H5
   window.visualViewport?.removeEventListener('resize', viewportChanged)
@@ -247,13 +303,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <view class="paper-editor" :class="{ 'full-page': fullPage, 'keyboard-open': keyboardOpen }" :style="{ '--paper-keyboard': `${keyboardHeight}px` }">
+  <view class="paper-editor" :class="{ 'full-page': fullPage }" :style="fullPage && keyboardOpen ? { paddingBottom: (88 + keyboardHeight) + 'px' } : {}">
     <view v-for="(block, index) in blocks" :id="`paper-${block.id}`" :key="block.id" class="block" :class="[`block-${block.type}`, { 'sole-paragraph': blocks.length === 1 && block.type === 'paragraph' }]">
-      <view v-if="block.type !== 'todo' && (!fullPage || block.type !== 'paragraph' || blocks.length > 1)" class="block-top"><text>{{ block.type === 'paragraph' ? '段落' : block.type === 'link' ? '链接' : block.type === 'drawing' ? '手写' : '图片' }}</text><button aria-label="移除这段内容" @click="removeBlock(block.id)">移除</button></view>
+      <view v-if="block.type !== 'todo' && !hasImage(block) && (!fullPage || block.type !== 'paragraph' || blocks.length > 1)" class="block-top"><text>{{ block.type === 'paragraph' ? '段落' : block.type === 'link' ? '链接' : block.type === 'drawing' ? '手写' : '图片' }}</text><button aria-label="移除这段内容" @click="removeBlock(block.id)">移除</button></view>
       <textarea v-if="block.type === 'paragraph'" class="block-input paragraph-input" :style="paragraphCss(block)" :value="block.text" :focus="focusedId === block.id" maxlength="10000" placeholder="输入正文…" placeholder-style="font-size:16px;line-height:24px" auto-height :adjust-position="!fullPage" :cursor-spacing="88" :show-confirm-bar="false" disable-default-padding @focus="fieldFocused(block.id,true)" @input="paragraphInput(block.id,$event)" @linechange="queueFieldVisibility" />
       <view v-else-if="block.type === 'todo'" class="todo-row" :class="{checked:block.checked}" @click="toggleTodo(block.id)"><button aria-label="切换待办状态" :aria-pressed="Boolean(block.checked)" @click.stop="toggleTodo(block.id)"><StatusIcon :checked="Boolean(block.checked)" size="large" /></button><input :value="block.text" :focus="focusedId === block.id" :adjust-position="!fullPage" :cursor-spacing="88" confirm-type="next" :confirm-hold="true" maxlength="500" placeholder="待办事项" @focus="fieldFocused(block.id)" @confirm="continueTodo(block.id,$event)" @click.stop @input="textInput(block.id,{text:eventValue($event)})" /><button class="todo-remove" aria-label="移除这条待办" @click.stop="removeBlock(block.id)"><ActionIcon kind="remove" :size="16" color="#b3aa9d" /></button></view>
       <view v-else-if="block.type === 'link'" class="link-fields"><input :value="block.text" :focus="focusedId === block.id" :adjust-position="!fullPage" :cursor-spacing="88" maxlength="500" placeholder="链接名称（选填）" @focus="fieldFocused(block.id)" @input="textInput(block.id,{text:eventValue($event)})" /><input :value="block.url" :adjust-position="!fullPage" :cursor-spacing="88" maxlength="2000" placeholder="https://…" @focus="fieldFocused(block.id)" @input="textInput(block.id,{url:eventValue($event)})" /></view>
-      <ImageAttachmentGallery v-else-if="attachment(block.attachmentId)" inline :attachments="[attachment(block.attachmentId)!]" />
+      <ImageAttachmentGallery v-else-if="hasImage(block)" inline removable :disabled="busy || saving" :attachments="[attachment(block.attachmentId)!]" @remove="removeBlock(block.id)" />
       <text v-else class="missing-file">图片已移除</text>
       <text class="block-order">{{ index + 1 }}</text>
     </view>
@@ -262,7 +318,7 @@ onUnmounted(() => {
 
     <LedgerSummary v-if="ledgerSummary" :summary="ledgerSummary" />
 
-    <view class="paper-toolbar">
+    <view id="paper-toolbar" class="paper-toolbar" :class="{ 'docked-toolbar': fullPage, 'typing-toolbar': fullPage && keyboardOpen }" :style="fullPage ? { bottom: keyboardHeight + 'px' } : {}">
       <button v-for="tool in tools" :key="tool.key" :disabled="busy || saving" :aria-label="tool.label" @click="useTool(tool.key)"><NoteToolIcon :kind="tool.key" /><text class="tool-label">{{ tool.label }}</text></button>
       <button v-if="fullPage" class="paper-save" :disabled="busy || saving" aria-label="保存灵感纸" @click="emit('save')"><NoteToolIcon kind="save" /><text class="tool-label">{{ saving ? '保存中' : '保存' }}</text></button>
     </view>
@@ -301,15 +357,14 @@ onUnmounted(() => {
 .full-page .paragraph-input{min-height:48px;line-height:24px}
 .continue-paragraph{display:flex;flex-direction:row;align-items:center;min-height:44px;margin:8px 0;padding:0 10px;border:0;border-radius:12px;background:#f1ede4;color:#786d5b;font-size:13px;text-align:left}
 .continue-paragraph::after{border:0}
-.keyboard-open.full-page{padding-bottom:calc(100px + var(--paper-keyboard,0px))}
-.keyboard-open .paper-toolbar{padding-bottom:8px}
 .full-page .block-order{display:none}
-.full-page .paper-toolbar{position:fixed;left:50%;bottom:var(--paper-keyboard,0px);transform:translateX(-50%);width:100%;max-width:640px;margin:0;padding:8px 20px calc(8px + env(safe-area-inset-bottom));border-width:1px 0 0;border-radius:0;background:#faf8f2;box-shadow:0 -4px 20px rgba(64,54,40,.04);box-sizing:border-box}
+.docked-toolbar{position:fixed;left:50%;bottom:0;transform:translateX(-50%);width:100%;max-width:640px;margin:0;padding:8px 20px calc(8px + env(safe-area-inset-bottom));border-width:1px 0 0;border-radius:0;background:#faf8f2;box-shadow:0 -4px 20px rgba(64,54,40,.04);box-sizing:border-box}
+.typing-toolbar{padding-bottom:6px}
 .full-page .paper-toolbar button{min-width:44px;min-height:54px}
 .full-page .paper-save{color:#494032}
 .new-paragraph{display:flex;flex-direction:row;align-items:center;justify-content:center;min-height:44px;margin:8px 0;border-radius:12px;background:#f7e7ad;color:#494032}
 .colors button{width:44px;height:44px;min-height:44px}
-@media(max-width:360px){.full-page .paper-toolbar{padding-left:16px;padding-right:16px}}
+@media(max-width:360px){.docked-toolbar{padding-left:16px;padding-right:16px}}
 </style>
 
 <style scoped src="../styles/note-todo.css"></style>

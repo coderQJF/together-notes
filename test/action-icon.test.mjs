@@ -43,3 +43,31 @@ test('native editing and bulk actions retain their icon components inside tappab
     assert.doesNotMatch(template, /<button\b[^>]*>\s*<ActionIcon/)
   }
 })
+
+test('classic and paper use the same thumbnails with separate preview and edit-only removal targets', async () => {
+  for (const platform of ['app', 'h5', 'mp-weixin']) {
+    const view = path => parse(adapted('src/' + path + '.uvue', platform)).descriptor.template.content
+    assert.match(view('pages/editor/editor'), /<ImageAttachmentGallery\b[^>]*removable[^>]*@remove="removeAttachment"/)
+    assert.match(view('components/StructuredNoteEditor'), /<ImageAttachmentGallery\b[^>]*inline removable[^>]*@remove="removeBlock\(block.id\)"/)
+    for (const path of ['pages/detail/detail', 'components/StructuredNoteContent']) {
+      assert.match(view(path), /<ImageAttachmentGallery\b/)
+      assert.doesNotMatch(view(path), /<ImageAttachmentGallery\b[^>]*removable/)
+    }
+    const render = compile(view('components/ImageAttachmentGallery'), { isCustomElement: tag => tag === tag.toLowerCase() })
+    const component = {
+      render,
+      props: ['removable'],
+      components: { ImageRemoveButton: { template: '<button class="remove-hit" />' }, ActionIcon: {} },
+      setup: () => ({
+        images: [{ id: 'a', name: 'A.jpg' }, { id: 'b', name: 'B.png' }],
+        sources: { a: '/a.jpg', b: '/b.png' }, failed: {}, previewOpen: false, disabled: false, inline: false,
+      }),
+    }
+    for (const removable of [false, true]) {
+      const html = await renderToString(createSSRApp(component, { removable }))
+      assert.equal(html.match(/class="[^"]*thumbnail-image/g)?.length, 2)
+      assert.equal(html.match(/class="[^"]*remove-hit/g)?.length || 0, removable ? 2 : 0)
+      assert.ok(html.includes('src="/a.jpg"') && html.includes('src="/b.png"'))
+    }
+  }
+})

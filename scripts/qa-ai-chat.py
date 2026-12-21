@@ -87,6 +87,7 @@ class Chat:
             return 429, {"code": "rate_limited"}
         if body.get("image"):
             self.photo = body["image"]
+            assert set(self.photo) == {"data", "mime"} and "referenceId" not in body
             assert self.photo["mime"] == "image/jpeg"
             assert base64.b64decode(self.photo["data"], validate=True).startswith(b"\xff\xd8\xff")
         if text == "把照片转成漫画":
@@ -128,7 +129,7 @@ def check(browser, width):
         page.screenshot(path=OUT / f"{width}-{name}.png", animations="disabled")
         assert not chat.failures, chat.failures
         assert page.evaluate("""() => document.documentElement.scrollWidth <= innerWidth + 1 &&
-            [...document.querySelectorAll('uni-button[aria-label]')].every(el => {
+            [...document.querySelectorAll(':is(.uni-button,button,uni-button)[aria-label]')].every(el => {
                 const b = el.getBoundingClientRect()
                 return !b.width || (b.left >= -1 && b.right <= innerWidth + 1)
             })"""), name
@@ -180,7 +181,7 @@ def check(browser, width):
         rendered(1)
         assert len(chat.posts) == 2 and chat.posts[-1]["image"] == chat.posts[-2]["image"]
         with page.expect_download() as download:
-            images.last.locator(".actions uni-button").click()
+            images.last.get_by_text("下载图片").first.click()
         assert download.value.path().read_bytes() == base64.b64decode(chat.photo["data"])
         send("换成水彩风格")
         rendered(2)
@@ -240,6 +241,27 @@ def check(browser, width):
                 control("移除图片").click()
             assert chat.posts[-1]["requestId"] != chat.posts[-2]["requestId"]
             capture("replacement")
+        # An explicit album upload must win even when this thread already has generated images.
+        message.fill("")
+        choose_photo()
+        capture("album")
+        assert page.locator(".photo").evaluate("""photo => {
+            const thumb = photo.getBoundingClientRect()
+            const hit = photo.querySelector('.remove-hit').getBoundingClientRect()
+            const dot = photo.querySelector('.remove-dot').getBoundingClientRect()
+            return hit.width >= 44 && hit.height >= 44 && dot.width <= 24 && dot.height <= 24 &&
+                dot.left > thumb.left && dot.top >= thumb.top && dot.right <= thumb.right &&
+                dot.bottom < thumb.bottom && Math.abs(hit.left + hit.width / 2 - dot.left - dot.width / 2) <= 1 &&
+                Math.abs(hit.top + hit.height / 2 - dot.top - dot.height / 2) <= 1
+        }""")
+        control("移除图片").click()
+        expect(page.locator(".photo")).to_have_count(0)
+        choose_photo()
+        before = images.count()
+        send("生成动漫图")
+        rendered(before + 1)
+        assert chat.posts[-1]["draw"] and chat.posts[-1]["image"] and "referenceId" not in chat.posts[-1]
+        capture("album-edit")
         print(f"{width}px OK, {len(chat.posts)} sends, {len(chat.jobs)} image jobs", flush=True)
     except Exception:
         page.screenshot(path=OUT / f"{width}-failed.png")

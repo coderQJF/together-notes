@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { drawInkDot, drawInkSegment, inkPoint, projectInk, repaintInk } from '../src/services/handwriting.ts'
 import { keyboardDockOffset, paperScrollTarget } from '../src/services/paper-layout.ts'
-import { classicToPaperBlocks, materializeNoteBlocks } from '../src/services/note-blocks.ts'
+import { classicToPaperBlocks, materializeNoteBlocks, removePaperBlock } from '../src/services/note-blocks.ts'
 import type { NoteBlock } from '../src/services/api.ts'
 
 test('format switching preserves unchanged structure and uses edited classic text without stale todos', () => {
@@ -42,12 +42,36 @@ test('classic attachment and link edits replace removed media while preserving t
   assert.ok(!removedLink.some(block => block.type === 'link'))
 })
 
+test('deleting the final photo or drawing drops its attachment across format changes', () => {
+  const blocks: NoteBlock[] = [
+    { id: 'body', type: 'paragraph', text: '正文' },
+    { id: 'first', type: 'image', attachmentId: 'photo' },
+    { id: 'second', type: 'image', attachmentId: 'photo' },
+    { id: 'ink', type: 'drawing', attachmentId: 'ink' },
+  ]
+  const attachments = [{ id: 'photo', name: '照片.jpg', size: 1 }, { id: 'ink', name: '手写.png', size: 2 }]
+  const first = removePaperBlock(blocks, attachments, 'first')
+  assert.deepEqual(first.attachments, attachments)
+  const second = removePaperBlock(first.blocks, first.attachments, 'second')
+  assert.deepEqual(second.attachments, [attachments[1]])
+  assert.deepEqual(classicToPaperBlocks('正文', [], second.attachments, second.blocks, () => 'new'), [blocks[0], blocks[3]])
+  const last = removePaperBlock(second.blocks, second.attachments, 'ink')
+  assert.deepEqual(last.attachments, [])
+  assert.deepEqual(last.blocks, [blocks[0]])
+  assert.equal(blocks.length, 4)
+  assert.equal(attachments.length, 2)
+})
+
 test('keyboard docking accounts for overlay, resize and partially resized viewports', () => {
   assert.equal(keyboardDockOffset(300, 844, 844), 300)
   assert.equal(keyboardDockOffset(300, 844, 544), 0)
   assert.equal(keyboardDockOffset(300, 844, 644), 100)
   assert.equal(keyboardDockOffset(0, 844, 844), 0)
   assert.equal(keyboardDockOffset(300, 844, 500), 0)
+  assert.equal(keyboardDockOffset(255, 844, 844, 24, 844), 279)
+  assert.equal(keyboardDockOffset(255, 820, 820, 24, 844), 255)
+  assert.equal(keyboardDockOffset(255, 844, 565, 24, 844), 0)
+  assert.equal(keyboardDockOffset(0, 844, 844, 24, 844), 0)
   assert.equal(paperScrollTarget(100, 500, 548, 80, 450), 198)
   assert.equal(paperScrollTarget(100, 40, 88, 80, 450), 60)
   assert.equal(paperScrollTarget(100, 200, 248, 80, 450), null)

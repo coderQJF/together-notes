@@ -26,7 +26,7 @@ const HOME_SNAPSHOT_KEY='home-snapshot-v1'
 // Both Android runtimes scope DCStorage to the appId. Normally the runtime
 // unwraps 0.11.3 values. If an old wrapper is exposed, decode it read-only.
 // Never reset, bulk-copy or cross-import another account's storage.
-function readStoredObject(key: string): unknown {
+export function readStoredObject(key: string): unknown {
   const value: unknown = uni.getStorageSync(key)
   if (typeof value !== 'string' || !value.startsWith('{')) return value
   try {

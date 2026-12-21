@@ -1,3 +1,4 @@
+import { wechatCompileSettings } from './wechat-compile-settings.mjs';
 import { createRequire } from 'node:module';
 import { access, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -40,7 +41,7 @@ try {
     project,
     desc: `本地完整流程验证 ${new Date().toISOString()}`,
     robot,
-    setting: { es6: true, minify: true, minifyJS: true, minifyWXML: true, minifyWXSS: true },
+    setting: wechatCompileSettings,
     qrcodeFormat: 'image',
     qrcodeOutputDest: outputPath,
     onProgressUpdate: progress => console.log('微信预览进度', progress),

@@ -7,21 +7,25 @@ import android.os.Looper
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 internal object MediaFiles {
     private val main = Handler(Looper.getMainLooper())
-    private const val MIN_ROM = 64 * 1024
-    private const val MAX_ROM = 64 * 1024 * 1024
+    private const val MIN_ROM = CloudGameDownload.MIN_SIZE
+    private const val MAX_ROM = CloudGameDownload.MAX_SIZE
     private const val DIRECTORY = "together-games"
     private val managedName = Regex("(cloud|local)-[a-f0-9]{64}\\.gba")
+    // Serialize writes so two catalog entries with the same digest can share one file.
+    private val downloads = Executors.newSingleThreadExecutor()
 
     private fun open(context: Context, path: String): InputStream {
-        // uni.chooseFile returns content://, while downloaded temp files use an absolute path.
+        // File pickers can return a content URI or an absolute path.
         val uri = Uri.parse(path)
         return when (uri.scheme) {
             "content" -> context.contentResolver.openInputStream(uri) ?: error("文件不可读")
@@ -89,6 +93,34 @@ internal object MediaFiles {
                 main.post { complete("内存不足，请拆分 TXT 后重试", "", 0) }
             } catch (_: Exception) {
                 main.post { complete("无法读取 TXT，请下载到手机后重试", "", 0) }
+            }
+        }
+    }
+
+    fun downloadGame(
+        context: Context, url: String, token: String, expectedSize: Number, expectedSha: String,
+        progress: (Number) -> Unit, complete: (String, String, Number, String) -> Unit
+    ) {
+        val dir = File(context.filesDir, DIRECTORY)
+        downloads.execute {
+            try {
+                var last = -1L
+                val size = expectedSize.toLong()
+                val file = CloudGameDownload.fetch(dir, URL(url), token, size, expectedSha) { bytes ->
+                    val percent = bytes * 100 / size
+                    if (percent != last) {
+                        last = percent
+                        main.post { progress(percent.toInt()) }
+                    }
+                }
+                main.post { complete("", file.absolutePath, file.length(), expectedSha.lowercase()) }
+            } catch (error: Exception) {
+                val message = when (error) {
+                    is IllegalArgumentException, is IllegalStateException -> error.message
+                    is java.io.IOException -> "下载中断，可继续下载"
+                    else -> null
+                }
+                main.post { complete(message ?: "游戏下载失败", "", 0, "") }
             }
         }
     }

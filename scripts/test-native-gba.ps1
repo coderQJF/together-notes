@@ -33,3 +33,9 @@ $tests = Join-Path $output 'rules-test.jar'
 if ($LASTEXITCODE -ne 0) { throw '原生行为测试编译失败' }
 & $java -cp "$stdlib;$tests" uts.sdk.modules.togetherNativeGba.NativeGbaRulesTestKt
 if ($LASTEXITCODE -ne 0) { throw '原生行为测试失败' }
+$media = Join-Path $repoRoot 'src/uni_modules/together-media-files/utssdk/app-android'
+$downloads = Join-Path $output 'download-test.jar'
+& $java -cp $compiler org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -jvm-target 1.8 -classpath "$stdlib;$android" -d $downloads (Join-Path $media 'CloudGameDownload.kt') (Join-Path $media 'MediaFiles.kt') (Join-Path $repoRoot 'test/native-gba/CloudGameDownloadTest.kt')
+if ($LASTEXITCODE -ne 0) { throw '下载模块编译失败' }
+& $java -cp "$stdlib;$downloads" uts.sdk.modules.togetherMediaFiles.CloudGameDownloadTestKt
+if ($LASTEXITCODE -ne 0) { throw '下载模块行为测试失败' }

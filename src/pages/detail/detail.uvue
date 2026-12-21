@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { onLoad, onShareAppMessage, onShow, onUnload } from '@dcloudio/uni-app'
+import { isImageAttachment } from '../../services/home-widget-rules'
 import ImageAttachmentGallery from '../../components/ImageAttachmentGallery.uvue'
 import SubpageHeader from '../../components/SubpageHeader.uvue'
 import GuestNotice from '../../components/GuestNotice.uvue'
@@ -38,8 +39,8 @@ const structuredNote = computed(() => item.value?.kind === 'note' && item.value.
 const classicLedgerSummary = computed(() => item.value?.kind === 'note' && !structuredNote.value ? parseLedgerText(item.value.content || '') : null)
 const scopeLabel = computed(() => sharedPreview.value ? '好友分享' : item.value?.scope === 'shared' ? '我们俩' : '仅自己')
 const repeatLabel = computed(() => ({ none: '单次', daily: '每天', weekly: '每周' } as Record<string, string>)[item.value?.repeat || 'none'])
-const imageAttachments = computed(() => (item.value?.attachments || []).filter(attachment => /\.(?:png|jpe?g|webp|gif)$/i.test(attachment.name)))
-const otherAttachments = computed(() => (item.value?.attachments || []).filter(attachment => !/\.(?:png|jpe?g|webp|gif)$/i.test(attachment.name)))
+const imageAttachments = computed(() => (item.value?.attachments || []).filter(attachment => isImageAttachment(attachment.name)))
+const otherAttachments = computed(() => (item.value?.attachments || []).filter(attachment => !isImageAttachment(attachment.name)))
 const widgetActionLabel = computed(() => appWidgetAvailable.value && !sharedPreview.value && item.value?.kind === 'note'
   ? pending.value === 'widget' ? '展示中…' : '展示到桌面'
   : '')

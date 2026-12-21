@@ -61,7 +61,7 @@ onShareAppMessage(createPageShareHandler(waterFriendShare));onShareTimeline(crea
   <view class="water-page">
     <view class="shell" :class="{ 'compact-shell': compact }">
       <SubpageHeader action-label="提醒朋友" action-appearance="badge" action-open-type="share" @action="share" />
-      <scroll-view direction="vertical" class="water-scroll">
+      <scroll-view direction="vertical" scroll-y enhanced :show-scrollbar="false" class="water-scroll scrollbar-hidden">
         <view class="water-body">
           <view class="heading" :class="{ 'compact-heading': compact }">
             <text class="eyebrow">A LITTLE SIP, A LITTLE JOY</text>

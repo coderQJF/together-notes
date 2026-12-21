@@ -6,10 +6,12 @@ import FormTextareaField from '../../components/FormTextareaField.uvue'
 import LedgerSummary from '../../components/LedgerSummary.uvue'
 import NoteSettingsFields from '../../components/NoteSettingsFields.uvue'
 import SubpageHeader from '../../components/SubpageHeader.uvue'
+import ImageAttachmentGallery from '../../components/ImageAttachmentGallery.uvue'
 import GuestNotice from '../../components/GuestNotice.uvue'
 import StructuredNoteEditor from '../../components/StructuredNoteEditor.uvue'
 import TimePickerField from '../../components/TimePickerField.uvue'
 import { attachImages, cachedHome, request, type Item, type User } from '../../services/api'
+import { isImageAttachment } from '../../services/home-widget-rules'
 import { syncHomeWidgetNotes } from '../../services/home-widget'
 import { configureBackgroundReminderSync, requestLocalReminderPermissions, scheduleLocalReminderForUser } from '../../services/local-reminders'
 import { classicToPaperBlocks, materializeNoteBlocks } from '../../services/note-blocks'
@@ -43,6 +45,7 @@ const editingExisting = ref(false)
 const wechatStatus = ref<{ configured: boolean; templateId: string | null }>({ configured: false, templateId: null })
 const formatPickerOpen = ref(false)
 const isPaper = computed(() => draft.value.kind === 'note' && draft.value.noteFormat === 'paper')
+const otherAttachments = computed(() => (draft.value.attachments || []).filter(file => !isImageAttachment(file.name)))
 const classicLedgerSummary = computed(() => draft.value.kind === 'note' && !isPaper.value ? parseLedgerText(draft.value.content || '') : null)
 let active = true
 let closing = false
@@ -75,6 +78,12 @@ function selectNoteFormat(format: 'classic' | 'paper') {
   } else materializePaper()
   draft.value.noteFormat = format
   if (format === 'classic') linkText.value = (draft.value.links || []).join('\n')
+}
+
+function removeAttachment(id: string) {
+  if (pending.value) return
+  draft.value.attachments = (draft.value.attachments || []).filter(file => file.id !== id)
+  draft.value.blocks = (draft.value.blocks || []).filter(block => block.attachmentId !== id)
 }
 
 function syncDateFields() {
@@ -255,8 +264,13 @@ onUnload(() => { active = false })
     </view>
 
     <view v-else-if="isPaper" class="paper-page">
-      <input v-model="draft.title" class="paper-title" :adjust-position="false" :cursor-spacing="88" maxlength="100" placeholder="标题" />
-      <view class="paper-meta"><text>灵感纸</text><NoteSettingsFields compact :scope="draft.scope" v-model:pinned="draft.pinned" :scope-readonly="isGuestEditor" @scope-change="scopeChange" /></view>
+      <input v-model="draft.title" class="paper-title" :adjust-position="false" :cursor-spacing="88" maxlength="100" placeholder="标题" placeholder-style="font-size:21px;color:#9b907f" />
+      <view class="paper-meta">
+        <text class="paper-format">灵感纸</text>
+        <view class="paper-settings">
+          <NoteSettingsFields compact :scope="draft.scope" v-model:pinned="draft.pinned" :scope-readonly="isGuestEditor" @scope-change="scopeChange" />
+        </view>
+      </view>
       <StructuredNoteEditor full-page :blocks="draft.blocks || []" :attachments="draft.attachments || []" :saving="pending === 'save'" @save="save" @update:blocks="draft.blocks=$event" @update:attachments="draft.attachments=$event" />
     </view>
 
@@ -272,12 +286,13 @@ onUnload(() => { active = false })
       <FormTextareaField v-model="linkText" class="links-input" label="链接（每行一个）" :maxlength="2000" placeholder="https://…" size="links" />
 
       <text class="label">图片</text>
-      <view v-for="(attachment, index) in draft.attachments" :key="attachment.id" class="setting">
+      <ImageAttachmentGallery v-if="draft.attachments?.length" :attachments="draft.attachments" removable :disabled="Boolean(pending)" @remove="removeAttachment" />
+      <view v-for="attachment in otherAttachments" :key="attachment.id" class="setting">
         <view class="setting-copy">
           <text class="setting-title">{{ attachment.name }}</text>
           <text class="muted small">{{ Math.max(1, Math.round(attachment.size / 1024)) }} KB</text>
         </view>
-        <button class="remove-file" @click="draft.attachments?.splice(index, 1)">移除</button>
+        <button class="remove-file" :disabled="Boolean(pending)" @click="removeAttachment(attachment.id)">移除</button>
       </view>
       <button class="attachment-button" :disabled="Boolean(pending)" @click="addAttachment">
         <view v-if="pending === 'attachment'" class="spinner" />
@@ -345,7 +360,7 @@ onUnload(() => { active = false })
 
 <style scoped>
 .shell{max-width:640px;min-height:100vh;margin:auto;padding:0 24px calc(42px + env(safe-area-inset-bottom));background:#faf8f2;color:#3e382d}.state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:50vh;text-align:center;color:#786d5b}.state-title{font-size:20px;font-weight:600;color:#3e382d}.muted{color:#786d5b}.small{font-size:11px}.headline{display:block;margin:2px 0 8px;font-size:31px;font-weight:600;line-height:1.35;letter-spacing:-.6px}.label{display:block;margin:22px 0 9px;color:#786d5b;font-size:13px;line-height:20px}.form input,.picker{width:100%;border:1px solid #ece5d6;border-radius:14px;background:#fff;color:#3e382d}.form input{height:50px;padding:0 14px}.picker{display:flex;flex-direction:row;align-items:center;justify-content:space-between;min-height:50px;padding:0 14px;overflow-wrap:anywhere}.readonly{background:#f4f0e7}.chevron-down{width:8px;height:8px;flex:0 0 8px;margin:-4px 3px 0 12px;border-right:1.5px solid #786d5b;border-bottom:1.5px solid #786d5b;transform:rotate(45deg)}
-.date-row{display:flex;flex-direction:row;gap:12px}.date-row>picker,.date-row>.time-picker{min-width:0;flex:1}.setting{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;min-height:62px;padding:12px 0;border-bottom:1px solid #ece5d6}.setting-copy{min-width:0;flex:1}.setting-title{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hint{display:block;margin-top:9px;line-height:1.6}.remove-file{width:auto;min-width:56px;height:44px;min-height:44px;margin:0;padding:0 10px;border:0;background:transparent;color:#ae4b3b;font-size:12px}.remove-file::after{border:0}.attachment-button{display:flex;flex-direction:row;align-items:center;justify-content:center;gap:8px;width:100%;height:48px;margin-top:12px;border:1px solid #ece5d6;border-radius:14px;background:#fff;color:#494032}.attachment-button::after{border:0}.pin-setting{margin-top:20px}.pin-setting .small{display:block;margin-top:5px}
+.date-row{display:flex;flex-direction:row;gap:12px}.date-row>picker,.date-row>.time-picker{min-width:0;flex:1}.setting{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;min-height:62px;padding:12px 0;border-bottom:1px solid #ece5d6}.setting-copy{min-width:0;flex:1}.setting-title{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hint{display:block;margin-top:9px;line-height:1.6}.remove-file{width:auto;min-width:56px;height:44px;min-height:44px;margin:0;padding:0 10px;border:0;background:transparent;color:#ae4b3b;font-size:12px}.remove-file::after{border:0}.attachment-button{display:flex;flex-direction:row;align-items:center;justify-content:center;gap:8px;width:100%;height:48px;margin-top:12px;border:1px solid #ece5d6;border-radius:14px;background:#fff;color:#494032}.attachment-button::after{border:0}
 .paper-label{margin-bottom:12px}.primary{display:flex;flex-direction:row;align-items:center;justify-content:center;width:100%;height:50px;margin:28px 0 10px;border:0;border-radius:15px;background:#494032;color:#fff9e9;font-size:15px}.primary::after{border:0}.spinner{width:16px;height:16px;margin-right:8px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 .format-picker-layer{position:fixed;z-index:80;inset:0;display:flex;flex-direction:row;align-items:flex-end;justify-content:center;background:rgba(49,42,33,.28)}.format-picker{width:min(100%,640px);padding:12px 20px calc(22px + env(safe-area-inset-bottom));border-radius:24px 24px 0 0;background:#faf8f2;box-sizing:border-box}.format-picker-heading{display:flex;flex-direction:row;min-height:62px;align-items:center;justify-content:space-between}.format-picker-heading>view>text{display:block}.format-picker-heading>view>text:first-child{font-size:18px;font-weight:650}.format-picker-heading>view>text:last-child{margin-top:4px;color:#8b806e;font-size:10px}.format-picker-heading>button{display:flex;padding:0;flex-direction:row;width:44px;height:44px;align-items:center;justify-content:center;margin:0 -8px 0 0;border:0;background:transparent}.format-picker-heading>button::after{border:0}.format-picker>button{display:flex;flex-direction:row;width:100%;min-height:72px;align-items:center;justify-content:space-between;gap:12px;margin:10px 0 0;padding:13px 15px;border:1px solid #e8e0d2;border-radius:17px;background:#fff;color:#494032;text-align:left}.format-picker>button::after{border:0}.format-picker>button>view:first-child{min-width:0}.format-picker>button text{display:block}.format-picker>button text:first-child{font-size:14px;font-weight:600}.format-picker>button text:last-child{margin-top:5px;color:#8b806e;font-size:10px;line-height:1.5}.selection-dot{width:18px;height:18px;flex:0 0 18px;border:1.5px solid #b9ad99;border-radius:50%;box-sizing:border-box}.format-picker>button.selected{border-color:#d9bd70;background:#fff9e8}.format-picker>button.selected .selection-dot{border:5px solid #b28b35}
 @media(max-width:360px){.shell{padding-left:20px;padding-right:20px}.headline{font-size:29px}.date-row{gap:8px}}
@@ -356,7 +371,8 @@ onUnload(() => { active = false })
 <style scoped>
 .paper-shell{padding-bottom:0;color:#494032}
 .paper-page{min-height:calc(100vh - 100px)}
-.paper-title{display:block;width:100%;height:48px;margin:0;padding:0;border:0;background:transparent;color:#494032;font-size:30px;font-weight:650;line-height:1.4}
-.paper-meta{display:flex;flex-direction:row;align-items:center;gap:10px;min-height:44px;margin-bottom:8px;color:#8b806e;font-size:12px}
-.paper-meta>text{flex:none;white-space:nowrap}
+.paper-title{display:block;width:100%;height:48px;margin:0;padding:0;border:0;background:transparent;color:#494032;font-size:21px;font-weight:600;line-height:30px}
+.paper-meta{display:flex;flex-direction:row;align-items:center;min-height:44px;margin:4px 0 12px}
+.paper-format{flex-shrink:0;margin-right:12px;color:#786d5b;font-size:12px;line-height:20px;white-space:nowrap}
+.paper-settings{flex:1;min-width:0}
 </style>

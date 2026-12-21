@@ -3,9 +3,10 @@ import { computed, nextTick, ref, shallowRef } from 'vue'
 import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import SubpageHeader from '@/components/SubpageHeader.uvue'
 import ChatIcon from '@/components/ChatIcon.uvue'
+import ImageRemoveButton from '@/components/ImageRemoveButton.uvue'
 import ChatPanel from '@/features/ai-chat/ChatPanel.uvue'
 import GeneratedImage from '@/features/ai-chat/GeneratedImage.uvue'
-import { chatNotice, isTransientChatError, waitForImage } from '@/features/ai-chat/requests'
+import { chatNotice, chatSendBody, isTransientChatError, waitForImage } from '@/features/ai-chat/requests'
 import { imageIntent, needsPhotoIntent, reuseImageIntent } from '@/features/ai-chat/image-intent'
 import { chooseChatImage, createVoiceRecorder, imageFromFile, type ChatImage, type VoiceRecorder } from '@/features/ai-chat/media'
 import type { Settings, Thread } from '@/features/ai-chat/types'
@@ -227,11 +228,11 @@ async function send() {
   attachments.value = false
   void bottom()
   try {
-    const response = attempt?.jobId ? { jobId: attempt.jobId } : await request<Thread | { jobId: string }>('/ai-chat/send','POST',{
-      threadId: thread.value?.id, model: config.value.model, text,
-      ...(attempt ? {draw: true, async: true, referenceId, requestId: attempt.requestId} : {}),
-      image: image && {data: image.data, mime: image.mime},
-    }, {timeout:62000})
+    const response = attempt?.jobId ? { jobId: attempt.jobId } : await request<Thread | { jobId: string }>(
+      '/ai-chat/send', 'POST',
+      chatSendBody({ threadId: thread.value?.id, model: config.value.model, text, image, attempt }),
+      { timeout: 62000 },
+    )
     if (attempt && 'jobId' in response) attempt.jobId = response.jobId
     const result = 'jobId' in response ? await waitForImage(response.jobId, current, request) : response
     if (!result || !current()) return
@@ -342,7 +343,7 @@ function copy(data: string) { uni.setClipboardData({data}) }
       <button class="settings" aria-label="模型设置" :disabled="busy" @click="showPanel('models')"><ChatIcon name="settings"/></button>
       <button class="new" aria-label="新对话" :disabled="busy" @click="navigate()"><ChatIcon name="new"/><text class="new-label">新对话</text></button>
     </view>
-    <scroll-view class="thread scrollbar-hidden" scroll-y direction="vertical" :scroll-into-view="destination" @click="attachments = false">
+    <scroll-view class="thread scrollbar-hidden" scroll-y direction="vertical" enhanced :show-scrollbar="false" :scroll-into-view="destination" @click="attachments = false">
       <view v-if="welcome" class="welcome">
         <view class="mark" aria-hidden="true">
           <view class="face">
@@ -391,7 +392,7 @@ function copy(data: string) { uni.setClipboardData({data}) }
       <view class="card">
         <view v-if="photo && state !== 'sending'" class="photo">
           <image mode="aspectFill" :src="preview"/>
-          <button class="icon-action" aria-label="移除图片" :disabled="busy" @click="removePhoto"><ChatIcon name="close"/></button>
+          <ImageRemoveButton :disabled="busy" @remove="removePhoto" />
         </view>
         <view v-if="state === 'recording' || state === 'preparing'" class="record">
           <button aria-label="取消录音" @click="cancelVoice">取消</button>
@@ -494,7 +495,6 @@ button[disabled]{background:transparent;color:inherit;opacity:.5}
 .option{flex:1;flex-direction:column;font-size:13px;border-radius:16px;background-color:#f8f6ef;min-height:64px}
 .photo{width:82px;height:82px;position:relative;margin:4px 0 8px 6px}
 .photo image{width:100%;height:100%;border-radius:15px}
-.photo button{position:absolute;right:-12px;top:-12px;background-color:#fffdf8;border:1px solid #ebe5d9;border-radius:22px}
 .record{justify-content:space-between;gap:6px}
 .timer{flex:1;min-width:0;color:#87584a;text-align:center;font-size:14px;line-height:20px}
 .stop{background:#fae1d8;color:#953e2e}

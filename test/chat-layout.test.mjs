@@ -42,6 +42,23 @@ test('long AI model names and drafts shrink before the fixed actions in the nati
   assert.doesNotMatch(android('src/components/ChatIcon.uvue').template, /<text\b/)
 })
 
+test('image removal keeps its smaller visible circle inside the Android thumbnail', () => {
+  const page = android('src/pages/ai-chat/ai-chat.uvue')
+  assert.match(page.template, /<ImageRemoveButton\b[^>]*@remove="removePhoto"/)
+  assert.equal(page.style('.photo').position, 'relative')
+  const { template, style } = android('src/components/ImageRemoveButton.uvue')
+  assert.match(template, /<ActionIcon\b[^>]*kind="close"/)
+  const hit = style('.remove-hit')
+  const dot = style('.remove-dot')
+  assert.equal(hit.position, 'absolute')
+  assert.equal(parseFloat(hit.right), 0)
+  assert.equal(parseFloat(hit.top), 0)
+  for (const key of ['width', 'height']) {
+    assert.ok(parseFloat(hit[key]) >= 44)
+    assert.ok(parseFloat(dot[key]) <= 24)
+  }
+})
+
 test('the Android privacy dialog can scroll and separates the consent and exit actions', () => {
   const { template, style } = android('src/pages/privacy/privacy.uvue')
   assert.match(template, /<scroll-view\b[^>]*direction="vertical"/)

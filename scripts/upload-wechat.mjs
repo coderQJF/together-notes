@@ -1,3 +1,4 @@
+import { wechatCompileSettings } from './wechat-compile-settings.mjs';
 import { createRequire } from 'node:module';
 import { readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -42,7 +43,7 @@ try {
     version: String(process.env.RELEASE_VERSION || pkg.version),
     desc: revision ? `自动发布 ${revision}` : '自动发布',
     robot,
-    setting: { es6: true, minify: true, minifyJS: true, minifyWXML: true, minifyWXSS: true },
+    setting: wechatCompileSettings,
     onProgressUpdate: progress => console.log('微信上传进度', progress),
   });
   console.log('微信小程序代码上传成功');

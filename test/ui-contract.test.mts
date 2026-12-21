@@ -81,18 +81,22 @@ test('SubpageHeader exclusively owns subpage top safe-area spacing', async () =>
   assert.ok(subpages.length >= 12)
 })
 
-test('horizontal scrollers hide their platform scrollbar', async () => {
+test('all scroll views hide the native scrollbar and cross-platform views also hide it on Web and WeChat', async () => {
   const files = await vueFiles('src')
-  const horizontalTags: string[] = []
+  const directions = new Set<string>()
   for (const file of files) {
     const source = await readFile(file, 'utf8')
-    for (const tag of source.match(/<scroll-view\b[^>]*(?:\bscroll-x\b|\bdirection="horizontal")[^>]*>/g) || []) {
-      horizontalTags.push(tag)
-      assert.match(tag, /show-scrollbar="false"/, `${file} must disable the native scrollbar`)
+    for (const tag of source.match(/<scroll-view\b[^>]*>/g) || []) {
+      assert.match(tag, /:show-scrollbar="false"/, `${file} must disable the native scrollbar`)
+      if (/\b(home-scroll|privacy-scroll)\b/.test(tag)) continue // Android only
+      assert.match(tag, /\benhanced\b/, file)
+      const axis = tag.match(/\bscroll-([xy])\b/)?.[1]
+      assert.ok(axis, file)
+      directions.add(axis)
       assert.match(tag, /class="[^"]*scrollbar-hidden/, `${file} must use the shared scrollbar-hiding class`)
     }
   }
-  assert.ok(horizontalTags.length >= 1)
+  assert.equal(directions.size, 2)
   const news = await readFile('src/pages/news/news.uvue', 'utf8')
   assert.match(news, /<scroll-view\b[^>]*class="[^"]*\btrend-scroll\b/)
 })
@@ -241,12 +245,19 @@ test('games are App-only, componentized, and never bundle a Pokemon ROM', async 
   assert.match(gamesPage, /downloadAndStoreCloudGba/)
   assert.match(gamesPage, /:download-progress="downloadProgress"/)
   assert.doesNotMatch(gamesPage, /uni\.(?:showLoading|hideLoading|showModal)/)
-  assert.match(cloudGba, /uni\.downloadFile/)
-  assert.match(cloudGba, /task\.onProgressUpdate/)
+  const download = await readFile('src/uni_modules/together-media-files/utssdk/app-android/CloudGameDownload.kt', 'utf8')
+  const bridge = await readFile('src/uni_modules/together-media-files/utssdk/app-android/index.uts', 'utf8')
+  assert.match(bridge, /@UTSJS\.keepAlive\s+export function onGameFileProgress/)
+  assert.match(cloudGba, /downloadGameFile\(id, cloudGameDownloadUrl\(id\), session/)
+  assert.match(cloudGba, /Math\.floor\(Number\(percent\)/)
+  assert.doesNotMatch(cloudGba, /uni\.(?:downloadFile|navigateTo)/)
+  assert.doesNotMatch(hub, /:disabled="downloadProgress/)
   const media = await readFile('src/uni_modules/together-media-files/utssdk/app-android/MediaFiles.kt', 'utf8')
-  assert.match(cloudGba, /uni\.convert2AbsFullPath/)
-  assert.match(cloudGba, /saveGameFile\(file, expectedSize, game\.romSha256/)
-  assert.match(cloudGba, /Authorization: 'Bearer '/)
+  assert.match(media, /CloudGameDownload\.fetch\(dir, URL\(url\), token, size, expectedSha/)
+  assert.match(download, /setRequestProperty\("Authorization", "Bearer \$token"\)/)
+  assert.match(download, /setRequestProperty\("Range", "bytes=\$offset-"\)/)
+  assert.match(download, /part\.length\(\) != size[^]*matchesDigest\(part, sha\)[^]*part\.renameTo\(target\)/)
+  assert.match(cloudGba, /uni\.setStorageSync\(STORAGE_KEY[^]*verifiedRecord\(saved\[game\.id\][^]*deleteGameFile\(previous\.absolutePath\)/)
   assert.match(localGba, /uni\.chooseFile/)
   assert.match(localGba, /saveGameFile\(file\.path/)
   assert.doesNotMatch(localGba + cloudGba, /plus\./)

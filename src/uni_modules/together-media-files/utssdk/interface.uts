@@ -13,5 +13,14 @@ export type SaveGameFile = (
   complete: (error: string, absolutePath: string, size: number, sha256: string) => void
 ) => void
 
+export type DownloadGameFile = (
+  id: string,
+  url: string,
+  token: string,
+  expectedSize: number,
+  expectedSha: string,
+  complete: (error: string, absolutePath: string, size: number, sha256: string) => void
+) => void
+
 export type GameFileMatches = (path: string, size: number) => boolean
 export type DeleteGameFile = (path: string) => void

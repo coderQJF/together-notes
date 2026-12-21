@@ -39,14 +39,15 @@ function syncHeaderLayout() {
     const shellLeft = (windowInfo.windowWidth - shellWidth) / 2
     const safeRight = windowInfo.safeArea ? Math.max(0, windowInfo.windowWidth - windowInfo.safeArea.right) : 0
     const horizontalPadding = windowInfo.windowWidth <= 360 ? 20 : 24
-    const contentRight = shellLeft + shellWidth - horizontalPadding - safeRight
+    const safeLeft = Math.max(0, windowInfo.safeArea?.left || 0)
     headerStyle.value = {
       paddingTop: `${statusBarHeight}px`,
-      paddingRight: `${Math.max(0, contentRight - capsule.left + 8)}px`,
+      paddingLeft: `${shellLeft + horizontalPadding + safeLeft}px`,
+      paddingRight: `${Math.max(shellLeft + horizontalPadding + safeRight, windowInfo.windowWidth - capsule.left + 8)}px`,
       minHeight: `${Math.max(statusBarHeight + 44, capsule.bottom + verticalGap)}px`,
     }
   } catch {
-    headerStyle.value = { paddingTop: 'var(--status-bar-height)', paddingRight: '88px', minHeight: 'calc(44px + var(--status-bar-height))' }
+    headerStyle.value = { paddingTop: 'var(--status-bar-height)', paddingLeft: '20px', paddingRight: '108px', minHeight: 'calc(44px + var(--status-bar-height))' }
   }
   // #endif
 }
@@ -98,6 +99,9 @@ function goBack() {
       </view>
     </view>
   </view>
+  <!-- #ifdef MP-WEIXIN -->
+  <view class="header-spacer" :style="{ height: headerStyle.minHeight }" aria-hidden="true" />
+  <!-- #endif -->
 </template>
 
 <style scoped>
@@ -116,5 +120,11 @@ function goBack() {
 .dark-header .back-label,.dark-header .header-action-label{color:#a19e93}
 .dark-header .page-mark,.dark-header .header-action-badge{background-color:#424234;color:#e5d29a}
 .dark-header .page-label{color:#e5d29a}
+/* #ifdef MP-WEIXIN */
+/* Mini-program views clip overflow by default, so a sticky child scrolls
+   with its host. Reserve its measured height and pin the guard to the viewport. */
+.subpage-header{position:fixed;left:0;right:0;top:0;width:100%;margin-bottom:0;background-color:#faf8f2}
+.header-spacer{flex-shrink:0;margin-bottom:12px}
+/* #endif */
 @media(max-width:360px){.header-action-label{padding-left:5px;padding-right:5px}.header-action-badge,.page-mark{padding-left:9px;padding-right:9px}}
 </style>

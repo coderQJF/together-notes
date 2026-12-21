@@ -4,15 +4,18 @@ import GameHub from '../../features/games/components/GameHub.uvue'
 import { ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { GAME_CATALOG, cacheCloudGames, getCachedCloudGames, mapCloudGames, type GameDefinition } from '../../features/games/game-catalog'
-import { downloadAndStoreCloudGba, getStoredCloudGbaRom } from '../../features/games/cloud-gba'
+import {
+  downloadAndStoreCloudGba, getStoredCloudGbaRom, refreshDownloadedGames,
+  downloadProgress, downloadErrors, downloadedGames,
+} from '../../features/games/cloud-gba'
 import { listCloudGames } from '../../services/api'
 
-const games = ref<GameDefinition[]>([...GAME_CATALOG])
+const games = ref<GameDefinition[]>([...getCachedCloudGames(), ...GAME_CATALOG])
 const loadingGames = ref(false)
-const downloadProgress = ref<Record<string, number>>({})
-const downloadErrors = ref<Record<string, string>>({})
 
 onShow(async () => {
+  refreshDownloadedGames(games.value)
+  if (loadingGames.value) return
   loadingGames.value = true
   try {
     const cloudGames = mapCloudGames(await listCloudGames())
@@ -20,40 +23,23 @@ onShow(async () => {
     games.value = [...cloudGames, ...GAME_CATALOG]
   } catch {
     games.value = [...getCachedCloudGames(), ...GAME_CATALOG]
-  } finally { loadingGames.value = false }
+  } finally {
+    refreshDownloadedGames(games.value)
+    loadingGames.value = false
+  }
 })
 
 function openPlayer(game: GameDefinition) {
   uni.navigateTo({ url: `/pages/game-player/game-player?id=${encodeURIComponent(game.id)}` })
 }
 
-async function launch(game: GameDefinition) {
-  if (game.runtime !== 'local-gba') {
-    openPlayer(game)
-    return
-  }
-  if (getStoredCloudGbaRom(game.id, game.romSha256)) {
-    openPlayer(game)
-    return
-  }
+function launch(game: GameDefinition) {
   if (downloadProgress.value[game.id] !== undefined) return
-  const { [game.id]: _previousError, ...remainingErrors } = downloadErrors.value
-  downloadErrors.value = remainingErrors
-  downloadProgress.value = { ...downloadProgress.value, [game.id]: 0 }
-  try {
-    const downloaded = await downloadAndStoreCloudGba(game, percent => {
-      downloadProgress.value = { ...downloadProgress.value, [game.id]: percent }
-    })
-    if (downloaded) openPlayer(game)
-  } catch (reason) {
-    downloadErrors.value = {
-      ...downloadErrors.value,
-      [game.id]: reason instanceof Error ? reason.message : '游戏下载失败',
-    }
-  } finally {
-    const { [game.id]: _completedProgress, ...remainingProgress } = downloadProgress.value
-    downloadProgress.value = remainingProgress
+  if (game.runtime !== 'local-gba' || getStoredCloudGbaRom(game.id, game.romSha256)) {
+    openPlayer(game)
+    return
   }
+  downloadAndStoreCloudGba(game)
 }
 </script>
 
@@ -61,12 +47,12 @@ async function launch(game: GameDefinition) {
   <view class="shell">
     <SubpageHeader label="游戏" />
     <text class="page-title">放松一下。</text>
-    <text class="page-subtitle">游戏运行能力来自 GitHub 开源项目，并与小记业务隔离；本机 ROM 不会上传。</text>
+    <text class="page-subtitle">下载时可以切换小记里的页面。若系统暂停或结束小记，回来后点按游戏即可继续下载。</text>
     <text v-if="loadingGames" class="catalog-status">正在同步游戏库…</text>
-    <GameHub :games="games" :download-progress="downloadProgress" :download-errors="downloadErrors" @select="launch" />
+    <GameHub :games="games" :download-progress="downloadProgress" :download-errors="downloadErrors" :downloaded-games="downloadedGames" @select="launch" />
     <view class="source-note">
       <text class="source-note-title">关于开源与 ROM</text>
-      <text class="source-detail">原生 mGBA 核心和触控操作界面已内置。游戏从小记游戏库下载一次后保存在本机，后续启动不再消耗流量；数独使用 MIT 开源项目。</text>
+      <text class="source-detail">原生 mGBA 核心和触控操作界面已内置。下载的游戏保存在本机，可离线打开。本机 ROM 不会上传。数独使用 MIT 开源项目。</text>
     </view>
   </view>
 </template>

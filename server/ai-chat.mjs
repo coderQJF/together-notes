@@ -382,19 +382,23 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     }
     const history = thread?.messages || [];
     if (history.length >= MAX_MESSAGES) fail(409, '本次对话已满 50 轮，请新建对话');
-    if (body.referenceId !== undefined) {
-      if (!body.draw || !thread || image || typeof body.referenceId !== 'string' || !body.referenceId) {
-        fail(400, '请只选择本次对话中的一张生成图片作为参考');
+    // Older Android clients serialize an unset referenceId as null. An uploaded
+    // photo is already validated above and does not require a saved image ID.
+    const referenceId = body.referenceId ?? undefined;
+    if (referenceId !== undefined) {
+      if (image) fail(400, '上传的照片和对话中的生成图只能选一张作为参考');
+      if (!body.draw || !thread || typeof referenceId !== 'string' || !referenceId) {
+        fail(400, '只有生图时可以引用当前对话中的生成图');
       }
-      if (!history.some(m => m.role === 'assistant' && m.generatedImage === body.referenceId)) {
+      if (!history.some(m => m.role === 'assistant' && m.generatedImage === referenceId)) {
         fail(404, '当前对话中没有这张参考图');
       }
-      image = generatedImage(owner, body.referenceId, thread.id);
+      image = generatedImage(owner, referenceId, thread.id);
     }
     const key = decrypt(integrationToken, owner, config.secret);
     if (text.includes(key)) fail(400, '请从问题中移除个人 API Key 后再发送');
     if (body.draw) checkImageQuota(owner);
-    const { draw, referenceId } = body;
+    const { draw } = body;
     return () => complete(user, config, { thread, text, image, model, key, draw, referenceId, jobId });
   }
 

@@ -1,5 +1,15 @@
 import type { Attachment, NoteBlock } from './api'
 
+// A drawing can be referenced more than once. Drop its attachment only with
+// the final reference, so switching formats cannot resurrect a removed image.
+export function removePaperBlock(blocks: NoteBlock[], attachments: Attachment[], id: string) {
+  const removed = blocks.find(block => block.id === id)
+  const next = blocks.filter(block => block.id !== id)
+  const fileId = removed?.attachmentId
+  const keepFile = !fileId || next.some(block => block.attachmentId === fileId)
+  return { blocks: next, attachments: keepFile ? attachments : attachments.filter(file => file.id !== fileId) }
+}
+
 export function materializeNoteBlocks(blocks: NoteBlock[]) {
   const content = blocks.flatMap((block, index) => {
     if (block.type === 'paragraph') return [block.style?.list === 'ordered' ? `${index + 1}. ${block.text || ''}` : block.style?.list === 'bullet' ? `• ${block.text || ''}` : block.text || '']

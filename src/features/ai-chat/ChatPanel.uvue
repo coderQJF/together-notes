@@ -92,7 +92,7 @@ function date(value: number) {
         <text>{{ panel === 'history' ? '对话历史' : '模型设置' }}</text>
         <button aria-label="关闭" :disabled="pending" @click="close"><ChatIcon name="close"/></button>
       </view>
-      <scroll-view class="scroll" scroll-y direction="vertical">
+      <scroll-view class="scroll scrollbar-hidden" scroll-y direction="vertical" enhanced :show-scrollbar="false">
         <view v-if="panel === 'models'" class="inner">
           <view class="row field"><text>OpenAI API Key</text><button v-if="config.configured" class="danger" :disabled="pending" @click="removeKey">移除密钥</button></view>
           <input v-model="key" password aria-label="API Key" :maxlength="1024" :placeholder="config.configured ? '已保存，留空保持不变' : '输入自己的 sk-… 密钥'" />

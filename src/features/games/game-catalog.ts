@@ -1,4 +1,4 @@
-import type { CloudGame } from '../../services/api'
+import { readStoredObject, type CloudGame } from '../../services/api'
 
 export type GameId = string
 export type GameRuntime = 'local-gba' | 'remote-web'
@@ -67,7 +67,7 @@ export function cacheCloudGames(games: GameDefinition[]) {
 
 export function getCachedCloudGames(): GameDefinition[] {
   try {
-    const value = uni.getStorageSync(CLOUD_GAME_CACHE_KEY)
+    const value = readStoredObject(CLOUD_GAME_CACHE_KEY)
     return Array.isArray(value) ? value.filter(game => game?.id && game?.runtime === 'local-gba') : []
   } catch { return [] }
 }

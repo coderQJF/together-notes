@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
+import {wechatCompileSettings} from './wechat-compile-settings.mjs'
 const root='dist/build/mp-weixin/'
+const project = JSON.parse(await readFile(root+'project.config.json','utf8'))
+assert.equal(wechatCompileSettings.es6, false)
+assert.equal(project.setting.es6, wechatCompileSettings.es6, '开发工具与上传任务都应保留 uni-app x 已编译的 JS 作用域')
+const header = await readFile(root+'components/SubpageHeader.wxss','utf8')
+assert.match(header,/\.subpage-header[^{]*\{[^}]*position:fixed/, '小程序长页滚动时保留胶囊与状态栏遮挡层')
+assert.match(await readFile(root+'components/SubpageHeader.wxml','utf8'), /header-spacer/)
 const [wxml,css,js,water,cover]=await Promise.all(['components/SelectableCard.wxml','components/SelectableCard.wxss','components/SelectableCard.js','services/water-share.js','static/share/water-card.png'].map(path=>readFile(root+path,path.endsWith('.png')?undefined:'utf8')))
 // A web build can inherit these styles from the page; a mini-program cannot rely on that.
 assert.match(String(wxml),/selectable-card/)

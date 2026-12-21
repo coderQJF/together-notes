@@ -42,7 +42,7 @@ onUnload(() => {
 })
 </script>
 <template>
-  <scroll-view class="privacy-scroll" direction="vertical">
+  <scroll-view class="privacy-scroll scrollbar-hidden" direction="vertical" :show-scrollbar="false">
     <view class="privacy" :style="{ minHeight: windowHeight + 'px' }">
       <view v-if="visible" class="card">
         <text class="heading">欢迎使用小记</text>

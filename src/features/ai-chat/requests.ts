@@ -1,8 +1,29 @@
 import type { ApiError, request } from '@/services/api'
+import type { ChatImage } from './media'
 import type { Thread } from './types'
 
 type JobResult = { state: 'pending' } | { state: 'done'; thread: Thread }
 type Notice = { title?: string; message: string; code?: string }
+
+type ChatSend = {
+  text: string
+  model: string
+  threadId?: string
+  image?: ChatImage
+  attempt?: { requestId: string; referenceId?: string }
+}
+
+// Native transports can turn an undefined property into JSON null. Send just
+// one image source and never include a device path or preview in the payload.
+export function chatSendBody({ text, model, threadId, image, attempt }: ChatSend) {
+  return {
+    text, model,
+    ...(threadId ? { threadId } : {}),
+    ...(attempt ? { draw: true, async: true, requestId: attempt.requestId } : {}),
+    ...(image ? { image: { data: image.data, mime: image.mime } } :
+      attempt?.referenceId ? { referenceId: attempt.referenceId } : {}),
+  }
+}
 
 const issues: Record<string, [string, string]> = {
   quota_exhausted: ['OpenAI API 额度已用完', '请检查账户余额和项目用量上限，或在模型设置里更换 Key。'],

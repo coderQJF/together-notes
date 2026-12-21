@@ -123,7 +123,7 @@ export function adaptView(source, file, platform, report = []) {
     if (header?.tag === 'SubpageHeader' && !shell.children.some(n => n.tag === 'scroll-view' && !attribute(n, 'scroll-x') && attribute(n,'direction')?.value?.content !== 'horizontal')) {
       const start = header.loc.end.offset + offset
       const end = shell.node.loc.end.offset + offset - '</view>'.length
-      replace(start, start, '\n<scroll-view class="tn-page-scroll" direction="vertical" :show-scrollbar="false"><view class="tn-page-content">\n')
+      replace(start, start, '\n<scroll-view class="tn-page-scroll" direction="vertical" id="tn-page-scroll" :show-scrollbar="false"><view class="tn-page-content">\n')
       replace(end, end, '\n</view></scroll-view>\n')
       shell.scrolling = true
     }

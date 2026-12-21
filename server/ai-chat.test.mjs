@@ -398,7 +398,39 @@ test('a job interrupted on the server times out without replaying or permanently
   assert.equal(calls.filter(c => c.action === 'draw').length, 0);
 });
 
-test('only an image generated in this private thread may serve as a reference, without retaining its bytes again', async t => {
+test('Android uploads accept an unset reference, edit once and keep photo questions on the chat route', async t => {
+  const { call, save, alice, calls } = await fixture(t);
+  await save();
+  const count = calls.length;
+  const request = { text: '生成动漫图', model: 'gpt-5.4-mini', draw: true, async: true,
+    requestId: 'android-photo-drawing', image: IMAGE };
+  const started = await call(alice, SEND, 'POST', { ...request, threadId: null, referenceId: null });
+  assert.equal(started.status, 200);
+  const { body: done } = await poll(call, alice, started.body.jobId);
+  assert.equal(done.state, 'done');
+  assert.equal(calls.at(-1).action, 'draw');
+  assert.deepEqual(calls.at(-1).data, {
+    user_id: alice.user.id, nickname: alice.user.nickname, key: KEY, prompt: request.text, image: IMAGE,
+  });
+  assert.deepEqual(done.thread.messages[0], { role: 'user', text: request.text, image: true });
+  assert.ok(done.thread.messages[1].generatedImage);
+  assert.equal(JSON.stringify(done).includes(IMAGE.data), false);
+  assert.deepEqual(await call(alice, SEND, 'POST', request), started);
+  assert.equal((await call(alice, SEND, 'POST', { ...request, image: JPEG })).status, 409);
+  assert.equal(calls.length, count + 1);
+
+  const question = { text: '这张照片里有什么？', threadId: done.thread.id, image: JPEG, model: 'gpt-5.4-mini' };
+  assert.equal((await call(alice, SEND, 'POST', question)).status, 200);
+  const chat = calls.at(-1);
+  assert.equal(chat.action, 'chat');
+  assert.equal(chat.data.model, question.model);
+  assert.deepEqual(chat.data.messages.at(-1), { role: 'user', text: question.text });
+  assert.deepEqual(chat.data.image, JPEG);
+  assert.equal(chat.options.body.includes(IMAGE.data), false);
+  assert.equal(calls.length, count + 2);
+});
+
+test('only a generated image from the same private thread may be referenced by ID', async t => {
   const { call, save, alice, bob, db, calls } = await fixture(t);
   await save();
   await save(bob, 'sk-test-bob');
@@ -411,7 +443,9 @@ test('only an image generated in this private thread may serve as a reference, w
   assert.equal((await call(bob, SEND, 'POST', request)).status, 404);
   assert.equal((await call(alice, SEND, 'POST', { ...request, threadId: another.id })).status, 404);
   assert.equal((await call(alice, SEND, 'POST', { ...request, image: IMAGE })).status, 400);
-  assert.equal((await call(alice, SEND, 'POST', { ...request, referenceId: [] })).status, 400);
+  for (const referenceId of ['', false, 0, [], {}]) {
+    assert.equal((await call(alice, SEND, 'POST', { ...request, referenceId })).status, 400);
+  }
   assert.equal((await call(alice, SEND, 'POST', { ...request, draw: false, async: false })).status, 400);
   assert.equal(calls.length, count);
   const { body: started } = await call(alice, SEND, 'POST', request);
