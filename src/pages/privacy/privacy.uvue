@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onLoad } from '@dcloudio/uni-app'
+import { onLoad, onUnload } from '@dcloudio/uni-app'
 import { ref } from 'vue'
 const visible = ref(false)
 let entering = false
+let privacyListener: number | undefined
 
 function enter() {
   if (entering) return
@@ -26,7 +27,16 @@ function showDocument(document: string) {
   uni.navigateTo({ url: '/pages/legal/legal?document=' + document })
 }
 function leave() { uni.exit() }
-onLoad(check)
+onLoad(() => {
+  // Android's open-type button updates the native privacy setting.
+  privacyListener = uni.onPrivacyAuthorizationChange(result => {
+    if (!result.needAuthorization) check()
+  })
+  check()
+})
+onUnload(() => {
+  if (privacyListener !== undefined) uni.offPrivacyAuthorizationChange(privacyListener)
+})
 </script>
 <template>
   <view class="privacy">
@@ -37,7 +47,7 @@ onLoad(check)
         <text class="link" @click="showDocument('terms')">用户协议</text>
         <text class="link" @click="showDocument('privacy')">隐私政策</text>
       </view>
-      <button class="accept" open-type="agreePrivacyAuthorization" @agreeprivacyauthorization="check">同意并继续</button>
+      <button class="accept" open-type="agreePrivacyAuthorization">同意并继续</button>
       <button class="decline" @click="leave">不同意并退出</button>
     </view>
   </view>

@@ -7,6 +7,8 @@ declare function onLastPageBackPress(callback: () => void): void
 
 interface Uni {
   exit(): void
+  onPrivacyAuthorizationChange(callback: (result: { needAuthorization: boolean }) => void): number
+  offPrivacyAuthorizationChange(id: number): void
   createCanvasContextAsync(options: {
     id: string
     component: unknown

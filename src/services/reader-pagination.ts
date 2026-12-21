@@ -23,10 +23,21 @@ export interface ReaderPageLayout {
   measureCharacter?: (character: string) => number
 }
 
+// The Android Vapor runtime without ICU rejects Unicode property literals
+// while parsing the whole app, even if the reader is never opened.
+const combiningMark = (() => {
+  try {
+    return new RegExp('\\p{Mark}', 'u')
+  } catch {
+    // Common combining marks, kana voicing marks and variation selectors.
+    return /[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\u3099\u309a\ufe00-\ufe0f\ufe20-\ufe2f]/
+  }
+})()
+
 // Used until a platform canvas is ready. Wide glyphs are deliberately generous;
 // the same line boxes are rendered by ReaderPager on every platform.
 export function readerCharacterWidth(character: string, fontSize: number) {
-  if (/\p{Mark}/u.test(character)) return 0
+  if (combiningMark.test(character)) return 0
   if (character === '\t') return fontSize * 2
   if (/^[\x20-\x7e]$/.test(character)) return fontSize * (/[MW@%]/.test(character) ? .95 : .64)
   return fontSize * 1.04

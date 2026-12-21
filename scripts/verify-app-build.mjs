@@ -1,9 +1,26 @@
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
+import ts from 'typescript'
 import { resolve } from 'node:path'
 import { compareVersions } from '../src/services/app-update-rules.ts'
 
 const appVersion = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/
 const sdkVersion = /^\d+\.\d+(?:\.\d+)*$/
+
+// Vapor's default Android engine cannot parse Unicode property escapes.
+// Inspect literals in the emitted JS, not strings used for feature detection.
+export function verifyVaporScript(source, file) {
+  if (!source) throw new Error('缺失 Android Vapor 启动资源 ' + file)
+  if (!/\\[pP]\{/.test(source)) return
+  const script = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS)
+  function visit(node) {
+    if (ts.isRegularExpressionLiteral(node) && /\/[a-z]*[uv][a-z]*$/.test(node.text)
+        && /(?:^|[^\\])(?:\\\\)*\\[pP]\{/.test(node.text)) {
+      throw new Error(file + ' 含有 Android Vapor 无法解析的 Unicode 属性正则表达式')
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(script)
+}
 
 export function verifyAppBuild(compiled, { appId, version, versionCode, nativeRuntimeVersion, compilerRuleVersion }) {
   if (!appId || compiled?.id !== appId) throw new Error('构建产物的 AppID 与源清单不一致')
@@ -46,8 +63,7 @@ export async function readVerifiedAppBuild() {
   const compiled = JSON.parse(await readFile(resolve(dir, 'manifest.json'), 'utf8'))
   verifyAppBuild(compiled, target)
   for (const file of ['app-service.js', 'app-config.js']) {
-    const info = await stat(resolve(dir, file))
-    if (!info.isFile() || !info.size) throw new Error(`缺失 Android Vapor 启动资源 ${file}`)
+    verifyVaporScript(await readFile(resolve(dir, file), 'utf8'), file)
   }
   const bytecode = await readdir(resolve(dir, 'bytes'), { recursive: true, withFileTypes: true })
   if (!bytecode.some(file => file.isFile() && file.name.endsWith('.bytes'))) throw new Error('未生成 Android Vapor 字节码')

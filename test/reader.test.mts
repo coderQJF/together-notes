@@ -18,6 +18,20 @@ import { chapterStepFromSwipe } from '../src/services/reader-gesture.ts'
 import { paginateReaderText, readerPageAtOffset, readerOffsetFromLegacyScroll } from '../src/services/reader-pagination.ts'
 import { completeReaderSheet, createReaderSheets, isReaderSheetTransition, prepareReaderSheet, readerTurnDuration, readerTurnTarget, spareReaderSheet } from '../src/services/reader-pager-motion.ts'
 
+test('reader loads on Android without Unicode properties and preserves zero-width marks', async t => {
+  const NativeRegExp = RegExp
+  const mock = t.mock.method(globalThis, 'RegExp', class extends NativeRegExp {
+    constructor(pattern: string, flags?: string) {
+      if (pattern === '\\p{Mark}') throw new SyntaxError('Invalid property name')
+      super(pattern, flags)
+    }
+  })
+  const { readerCharacterWidth } = await import('../src/services/reader-pagination.ts?no-icu')
+  mock.mock.restore()
+  for (const mark of ['\u0301', '\u3099', '\ufe0f']) assert.equal(readerCharacterWidth(mark, 20), 0)
+  assert.ok(readerCharacterWidth('字', 20) > 0)
+})
+
 test('chapter opening reserves title space once while later pages use the complete body area', () => {
   const content = '标题仅在章首出现，正文始终连续。😀\n'.repeat(100)
   for (const width of [280, 342, 382]) {

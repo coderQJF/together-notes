@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import AdmZip from 'adm-zip'
-import { verifyAppBuild } from '../scripts/verify-app-build.mjs'
+import { verifyAppBuild, verifyVaporScript } from '../scripts/verify-app-build.mjs'
 import { verifyAndroidWgt } from '../scripts/package-app-update.mjs'
 import { assertUnsignedInput, verifyAndroidIdentity, verifyReleaseSignature, verifyVaporApk } from '../scripts/package-android-beta.mjs'
 import { canInstallResourceUpdate } from '../src/services/app-update-rules.ts'
@@ -24,6 +24,22 @@ function fixture(manifest = built, root = 'www/') {
   for (const name of ['app-service.js', 'app-config.js', 'bytes/page.cpp.bytes']) zip.addFile(root + name, Buffer.from(name))
   return zip
 }
+
+test('Android rejects unsupported regex literals before they can break startup in an APK or WGT', () => {
+  const broken = 'function unusedReader(c) { return /\\p{Mark}/u.test(c) }'
+  const file = 'app-service.js'
+  assert.throws(() => verifyVaporScript(broken, file), /app-service\.js.*Unicode/)
+  assert.throws(() => verifyVaporScript('const x = /[\\P{L}]/gu', file), /Unicode/)
+  assert.doesNotThrow(() => verifyVaporScript("try { new RegExp('\\\\p{Mark}', 'u') } catch {}", file))
+  const wgt = fixture()
+  wgt.updateFile('www/' + file, Buffer.from(broken))
+  assert.throws(() => verifyAndroidWgt(zstdCompressSync(wgt.toBuffer()), target), /Unicode/)
+  const root = 'assets/apps/' + target.appId + '/www/'
+  const apk = fixture(built, root)
+  for (const abi of target.abis) apk.addFile('lib/' + abi + '/libmgba_libretro.so', Buffer.from(abi))
+  apk.updateFile(root + file, Buffer.from(broken))
+  assert.throws(() => verifyVaporApk(apk, target), /Unicode/)
+})
 
 test('Android Vapor requires compatible runtime, compiler rule, version and app identity', () => {
   assert.doesNotThrow(() => verifyAppBuild(built, target))

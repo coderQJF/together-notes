@@ -1,7 +1,7 @@
 {
-  "nativeMinVersion": "1.0.0",
+  "nativeMinVersion": "1.1.0",
   "nativeRuntimeVersion": "5.39",
   "compilerRuleVersion": 2,
-  "releaseNotes": "小记 1.0 首次切换至 uni-app x 蒸汽模式，请使用同签名的完整安装包覆盖升级，保留本机数据。",
+  "releaseNotes": "修复安卓启动时闪退的问题。请直接覆盖安装完整 APK，保留本机数据。",
   "mandatory": false
 }

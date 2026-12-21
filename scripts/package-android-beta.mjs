@@ -4,7 +4,7 @@ import { basename, dirname, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { X509Certificate } from 'node:crypto'
 import AdmZip from 'adm-zip'
-import { readAppTarget, verifyAppBuild } from './verify-app-build.mjs'
+import { readAppTarget, verifyAppBuild, verifyVaporScript } from './verify-app-build.mjs'
 
 const projectPath = resolve(process.env.VAPOR_PROJECT_DIR || 'dist/vapor/project')
 const privateDirectory = resolve('.private/android')
@@ -57,6 +57,7 @@ export function verifyVaporApk(apk, target) {
       || !entries.some(entry => entry.entryName.startsWith(root + 'bytes/') && entry.entryName.endsWith('.bytes'))) {
     throw new Error('APK 缺少 Vapor 启动资源或字节码')
   }
+  for (const file of ['app-service.js', 'app-config.js']) verifyVaporScript(apk.readAsText(root + file), file)
   const abis = new Set(entries.map(entry => entry.entryName.match(/^lib\/([^/]+)\/.+\.so$/)?.[1]).filter(Boolean))
   if (abis.size !== target.abis.length || !target.abis.every(abi => abis.has(abi) && names.has(`lib/${abi}/libmgba_libretro.so`))) {
     throw new Error('APK ABI 或 mGBA 核心与目标配置不一致')

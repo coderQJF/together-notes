@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import AdmZip from 'adm-zip'
 import { VAPOR_UPDATE_PATH } from '../src/services/app-update-rules.ts'
-import { readAppTarget, verifyAppBuild } from './verify-app-build.mjs'
+import { readAppTarget, verifyAppBuild, verifyVaporScript } from './verify-app-build.mjs'
 
 // HBuilder's Vapor exporter wraps the www/ ZIP in Zstandard. Read it in memory
 // and publish the original bytes unchanged. A classic ZIP is never a fallback.
@@ -21,8 +21,9 @@ export function verifyAndroidWgt(bytes, target) {
     names.add(name)
     if (/^www\/bytes\/.+\.bytes$/.test(name) && entry.header.size > 0) bytecode = true
   }
-  if (!bytecode || !zip.readFile('www/app-service.js')?.length || !zip.readFile('www/app-config.js')?.length) {
-    throw new Error('WGT 缺失 Vapor 字节码或启动资源')
+  if (!bytecode) throw new Error('WGT 缺失 Vapor 字节码')
+  for (const file of ['app-service.js', 'app-config.js']) {
+    verifyVaporScript(zip.readAsText('www/' + file), file)
   }
   const manifest = zip.readFile('www/manifest.json')
   if (!manifest?.length) throw new Error('WGT 缺失 manifest.json')
