@@ -28,7 +28,6 @@ jobs:
       WECHAT_PRIVATE_KEY: ${{ secrets.WECHAT_PRIVATE_KEY }}
       WECHAT_CI_ROBOT: ${{ vars.WECHAT_CI_ROBOT || '1' }}
       VITE_API_BASE: ${{ vars.API_BASE_URL }}
-      RELEASE_VERSION: ${{ github.run_number }}.${{ github.run_attempt }}.0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -28,6 +28,14 @@
 | 桌面卡片与提醒 | 复用原组件名及配置，适配多 Activity 和恢复回调 | Android 15 起部分 RemoteViews 轮播接口已弃用。系统电池策略、桌面图片、通知落点和后台调度需真机核对 |
 | 其他平台 | 本次面向既有的 Android、Web 和微信 | 未发布 iOS、HarmonyOS NEXT 或其他小程序版本 |
 
+## 1.0.0 验证记录
+
+- Windows 本地使用 Node 24 完成依赖安装、类型检查和 222 项测试。HBuilderX 5.39 编译 Web、微信及 Android。Linux 远端也已完成三端编译。
+- Android 使用官方 5.39 离线 SDK 独立构建两次，未签名 APK 的 SHA-256 一致。已核对 209 项资源（含 160 个字节码文件）、五个原生模块、两种 ARM 架构、权限、图标、签名和 ZIP 对齐。安装包证书与保留的历史签名 APK 一致。没有连接可用的真机，以上结果不包含安装和运行验证。
+- Web 分批检查了 76 个页面与宽度组合，375 像素宽度下有 55 个场景，320、390、430 像素宽度下各有 7 个重点场景，均未发现页面横向溢出。5 个搜索场景的范围按钮为 56 × 38，喝水分享的输入框为 150 × 36，触控区域偏小。Edge 长时间单批自动化偶有超时，改为分批完成。构建仍有两条样式导入顺序警告。
+- 微信和 Web 生成 14 个正式页面，Android 生成 20 个页面（包括隐私确认页）。微信开发版上传后仍需在微信后台完成体验验证和审核流程。
+- 安装包 SHA-256 为 `b98dc20f097a8068e5fccaae987cb6aec2b4705cb8f765a796b320e4950e7405`。
+
 ## 编译和发布
 
 采用 [DCloud 升级指南](https://doc.dcloud.net.cn/uni-app-x/uniapptox.html) 和 [官方 Android Vapor SDK](https://doc.dcloud.net.cn/uni-app-x/native/download/android.html) 对应的 HBuilderX 5.39.2026120809。Node 使用 24。工具链安装脚本支持 Windows x64 与 Linux x64，下载官方归档并检查 SHA-256。已安装同版工具链时也可设置 `HBUILDERX_HOME` 指向包含 plugins 的目录。
