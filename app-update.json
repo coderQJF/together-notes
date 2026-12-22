@@ -2,6 +2,6 @@
   "nativeMinVersion": "1.5.0",
   "nativeRuntimeVersion": "5.39",
   "compilerRuleVersion": 2,
-  "releaseNotes": "改进照片转卡通和连续改图的识别。选图后可点「改成卡通」填入示例，或写下要求后点「按图生成」。重启小记后生效。",
+  "releaseNotes": "看图、改图和画图都在同一个对话里完成。选好照片，直接说出要求并发送，模型会结合上下文理解你的意思。",
   "mandatory": false
 }

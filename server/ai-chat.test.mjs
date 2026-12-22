@@ -132,6 +132,128 @@ test('only explicit user text and the current image reach the fixed relay; partn
   assert.equal((await call(alice, path)).status, 404);
 });
 
+test('a chat tool call proposes an edit without saving or drawing until the idempotent draw arrives', async t => {
+  const text = '让它俩在草地上击个掌，像童话书里那样';
+  const prompt = '保留照片中两只狗的外观，改绘成童话书插画，让它们在草地上击掌。';
+  const tool = { drawing: { source: 'upload', prompt } };
+  const { db, call, alice, save, calls } = await fixture(t, {
+    reply: ({ action }) => Response.json(action === 'chat' ? tool : JPEG),
+  });
+  await save();
+  const plan = await call(alice, SEND, 'POST', { text, image: IMAGE, autoDraw: true });
+  assert.deepEqual(plan, { status: 200, body: tool });
+  assert.deepEqual(calls.at(-1).data.image_sources, ['upload']);
+  assert.deepEqual(calls.at(-1).data.image, IMAGE);
+  assert.deepEqual(calls.at(-1).data.messages, [{ role: 'user', text }]);
+  assert.deepEqual(calls.map(c => c.action), ['status', 'chat']);
+  assert.deepEqual((await call(alice, THREADS)).body.threads, []);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_jobs').get().n, 0);
+
+  const draw = { text, draw: true, async: true, requestId: 'tool_request_012345', image: IMAGE, drawPrompt: prompt };
+  const receipt = await call(alice, SEND, 'POST', draw);
+  assert.equal(receipt.status, 200);
+  const { body: { thread } } = await poll(call, alice, receipt.body.jobId);
+  assert.deepEqual(calls.at(-1).data, {
+    user_id: alice.user.id, nickname: alice.user.nickname, key: KEY, prompt, image: IMAGE,
+  });
+  assert.equal(thread.messages.length, 2);
+  assert.deepEqual(thread.messages[0], { role: 'user', text, image: true });
+  assert.ok(thread.messages[1].generatedImage);
+  assert.equal(thread.title, text);
+  assert.equal(JSON.stringify(thread).includes(prompt), false);
+  assert.equal(JSON.stringify(db.prepare('SELECT * FROM ai_chat_jobs').get()).includes(prompt), false);
+  assert.deepEqual(await call(alice, SEND, 'POST', draw), receipt);
+  for (const drawPrompt of ['换一张', undefined]) {
+    const conflict = await call(alice, SEND, 'POST', { ...draw, drawPrompt });
+    assert.equal(conflict.body.code, 'request_conflict');
+  }
+  assert.deepEqual(calls.map(c => c.action), ['status', 'chat', 'draw']);
+});
+
+test('chat tools expose only sources in this conversation and never parse ordinary text as a drawing', async t => {
+  const proposal = source => ({ drawing: { source, prompt: '画一幅插画' } });
+  let answer = { text: JSON.stringify(proposal('new')) };
+  const { call, alice, bob, save, calls } = await fixture(t, {
+    reply: ({ action }) => Response.json(action === 'chat' ? answer : JPEG),
+  });
+  await save();
+  await save(bob, 'sk-bob-private');
+  const ask = extra => call(alice, SEND, 'POST', { text: '继续', autoDraw: true, ...extra });
+  const first = (await ask()).body;
+  assert.deepEqual(calls.at(-1).data.image_sources, ['new']);
+  assert.equal(first.messages[1].text, answer.text);
+  answer = proposal('new');
+  assert.deepEqual((await ask({ threadId: first.id })).body, answer);
+  const { body: uploaded } = await call(alice, SEND, 'POST', { text: '改成手绘', draw: true, image: IMAGE });
+  const threadId = uploaded.id;
+  const generatedId = uploaded.messages[1].generatedImage;
+  for (const source of ['previous', 'original']) {
+    answer = proposal(source);
+    assert.deepEqual((await ask({ threadId })).body, answer);
+    const chat = calls.at(-1);
+    assert.deepEqual(chat.data.image_sources, ['new', 'previous', 'original']);
+    assert.match(chat.data.messages[0].text, /曾附图片/);
+    assert.match(chat.data.messages[1].text, /此轮已生成图片/);
+    for (const value of [generatedId, IMAGE.data, JPEG.data]) assert.ok(!chat.options.body.includes(value));
+    assert.equal((await ask({ threadId: first.id })).status, 502);
+  }
+  assert.equal((await ask({ threadId, image: IMAGE })).status, 502);
+  assert.deepEqual(calls.at(-1).data.image_sources, ['upload']);
+  assert.equal((await call(bob, SEND, 'POST', { text: '继续', threadId, autoDraw: true })).status, 404);
+  assert.deepEqual((await call(alice, THREADS + '/' + threadId)).body, uploaded);
+  assert.equal(calls.filter(c => c.action === 'draw').length, 1);
+});
+
+test('untrusted, mixed or unsolicited tool output is rejected before any write or draw', async t => {
+  const tool = { source: 'new', prompt: '小猫' };
+  let answer;
+  const { call, alice, save, calls } = await fixture(t, { reply: () => Response.json(answer) });
+  await save();
+  for (answer of [
+    { text: '普通回复', drawing: tool }, { drawing: tool, extra: true }, { drawing: [tool] },
+    { drawing: { ...tool, referenceId: 'untrusted' } }, { drawing: { ...tool, source: 'url' } },
+    ...['', ' '.repeat(2), 'x'.repeat(4001), KEY, SECRET, 'Bearer dummy', null].map(prompt =>
+      ({ drawing: { ...tool, prompt } })),
+  ]) {
+    const result = await call(alice, SEND, 'POST', { text: '请作画', autoDraw: true });
+    assert.equal(result.status, 502);
+    assert.equal(result.body.code, 'provider_error');
+    assert.ok(!JSON.stringify(result.body).includes(KEY) && !JSON.stringify(result.body).includes(SECRET));
+  }
+  assert.deepEqual((await call(alice, THREADS)).body.threads, []);
+  assert.ok(!calls.some(c => c.action === 'draw'));
+});
+
+test('a stale tool call cannot continue after thread deletion or key revocation', async t => {
+  let invalidate;
+  const { call, alice, save, calls } = await fixture(t, {
+    async reply({ data }) {
+      if (!data.image_sources) return Response.json({ text: 'ok' });
+      await invalidate();
+      return Response.json({ drawing: { source: 'new', prompt: '小猫' } });
+    },
+  });
+  await save();
+  const { body: { id } } = await call(alice, SEND, 'POST', { text: 'hello' });
+  const request = { text: '画一只小猫', autoDraw: true };
+  invalidate = () => call(alice, THREADS + '/' + id, 'DELETE');
+  assert.equal((await call(alice, SEND, 'POST', { ...request, threadId: id })).status, 404);
+  invalidate = () => save(alice, '');
+  assert.equal((await call(alice, SEND, 'POST', request)).status, 409);
+  assert.deepEqual((await call(alice, THREADS)).body.threads, []);
+  assert.ok(!calls.some(c => c.action === 'draw'));
+});
+
+test('a legacy chat never accepts a tool call even with a photo', async t => {
+  const { call, alice, save, calls } = await fixture(t, {
+    reply: () => Response.json({ drawing: { source: 'upload', prompt: '画只小猫' } }),
+  });
+  await save();
+  assert.equal((await call(alice, SEND, 'POST', { text: '小猫', image: IMAGE })).status, 502);
+  assert.ok(!('image_sources' in calls.at(-1).data));
+  assert.deepEqual((await call(alice, THREADS)).body.threads, []);
+});
+
 test('rejects endpoint, identity and prompt injection, malformed media and oversize data before forwarding', async t => {
   const { call, alice, save, calls } = await fixture(t);
   await save();
@@ -145,6 +267,13 @@ test('rejects endpoint, identity and prompt injection, malformed media and overs
     { text: 'only a boolean', draw: 'true' }, { text: 'draw', draw: 1 },
     { text: 'invalid', async: true }, { text: 'invalid', async: 'true', draw: true },
     { text: 'invalid', requestId: 'abcdefghijklmnop' },
+    { text: 'invalid', autoDraw: 1 }, { text: ' ', image: IMAGE, autoDraw: true },
+    { text: 'invalid', autoDraw: true, async: true, draw: true, requestId: 'abcdefghijklmnop' },
+    { text: 'invalid', autoDraw: true, referenceId: null }, { text: 'invalid', image_sources: ['new'] },
+    { text: 'invalid', autoDraw: true, drawPrompt: '画一只猫' },
+    { text: 'invalid', drawPrompt: '画一只猫', draw: true, async: true },
+    ...[null, true, ' ', 'x'.repeat(4001), KEY, SECRET].map(drawPrompt =>
+      ({ text: 'invalid', async: true, draw: true, requestId: 'abcdefghijklmnop', drawPrompt })),
     { text: 'invalid', draw: true, requestId: 'abcdefghijklmnop' },
     ...['', {}, 'x'.repeat(81), 'x'.repeat(15), 'abc/defghijklmnop'].map(requestId =>
       ({ text: 'invalid', draw: true, async: true, requestId })),

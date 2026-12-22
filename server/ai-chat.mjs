@@ -188,14 +188,29 @@ function validateAudio({ data, extension }) {
   if (!valid) fail(400, '录音格式无效，请重新录音或改用文字');
 }
 
+// The model can choose a source, never an image ID, file path, or URL.
+function imageSources(history, image) {
+  if (image) return ['upload'];
+  const sources = ['new'];
+  if (history.some(m => m.role === 'assistant' && m.generatedImage)) sources.push('previous');
+  if (history.some(m => m.role === 'user' && m.image)) sources.push('original');
+  return sources;
+}
+
+function validDrawPrompt(prompt) {
+  return typeof prompt === 'string' && prompt.length <= 4000 && Boolean(prompt.trim()) &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]|\b(?:sk-[\w-]{8,}|Bearer\s+\S+)/i.test(prompt);
+}
+
 // Supply only complete turns from this private conversation. Raw media never enters history.
 function context(history, text) {
   const messages = [{ role: 'user', text }];
   let remaining = 24_000 - text.length;
   for (let i = history.length - 2; i >= 0 && messages.length + 2 <= 20; i -= 2) {
     const user = history[i];
-    const input = (user.image || user.referenceId ? '[此轮曾附图片] ' : '') + user.text;
-    const answer = history[i + 1].text;
+    const input = (user.image ? '[此轮曾附图片] ' : user.referenceId ? '[此轮引用生成图] ' : '') + user.text;
+    const assistant = history[i + 1];
+    const answer = (assistant.generatedImage ? '[此轮已生成图片] ' : '') + assistant.text;
     if (input.length + answer.length > remaining) break;
     messages.unshift({ role: 'user', text: input }, { role: 'assistant', text: answer });
     remaining -= input.length + answer.length;
@@ -239,6 +254,12 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
   const usage = new Map();
   const settings = owner => db.prepare('SELECT model,secret FROM ai_chat_settings WHERE owner=?').get(owner)
     ?? { model: DEFAULT_MODEL, secret: null };
+
+  function ensureCurrentKey(owner, secret) {
+    if (!db.prepare('SELECT 1 FROM ai_chat_settings WHERE owner=? AND secret=?').get(owner, secret)) {
+      fail(409, '个人配置已更改，本次回复未保存');
+    }
+  }
 
   function load(owner, id) {
     if (typeof id !== 'string') fail(400, '对话编号无效');
@@ -329,7 +350,17 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       }
       return data;
     }
-    if (typeof data?.text !== 'string' || !data.text.trim() || data.text.length > 32_000 || sensitive(data.text)) {
+    if (action === 'chat' && data && Object.hasOwn(data, 'drawing')) {
+      const tool = data.drawing;
+      if (!payload.image_sources || Object.keys(data).length !== 1 || !tool || typeof tool !== 'object' ||
+          Array.isArray(tool) || Object.keys(tool).length !== 2 || !payload.image_sources.includes(tool.source) ||
+          !validDrawPrompt(tool.prompt) || sensitive(tool.prompt)) {
+        fail(502, '模型返回了无效的绘图请求，未生成图片', 'provider_error');
+      }
+      return { drawing: { source: tool.source, prompt: tool.prompt.trim() } };
+    }
+    if (typeof data?.text !== 'string' || !data.text.trim() || data.text.length > 32_000 || sensitive(data.text) ||
+        (payload.image_sources && Object.keys(data).length !== 1)) {
       fail(502, '模型未返回有效文字');
     }
     return { text: data.text.trim() };
@@ -370,8 +401,10 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     // Store only digests. The model picker does not affect the fixed drawing model.
     const digest = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
     const requestHash = requestId ? digest([owner, requestId]) : null;
-    const inputHash = requestId ? digest([owner, requestId, body.threadId, body.text,
-      body.referenceId, image?.mime, image?.data]) : null;
+    const inputs = [owner, requestId, body.threadId, body.text, body.referenceId, image?.mime, image?.data];
+    // Preserve the exact digest of receipts created by pre-tool clients.
+    if (body.drawPrompt !== undefined) inputs.push(body.drawPrompt);
+    const inputHash = requestId ? digest(inputs) : null;
     const { jobId, run } = transaction(() => {
       pruneJobs();
       if (requestHash) {
@@ -431,13 +464,21 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
   }
 
   function send(user, body, config) {
-    fields(body, ['threadId', 'text', 'model', 'image', 'draw', 'async', 'referenceId', 'requestId']);
+    if (body?.autoDraw !== undefined) {
+      fields(body, ['threadId', 'text', 'model', 'image', 'autoDraw']);
+      if (body.autoDraw !== true || typeof body.text !== 'string' || !body.text.trim()) fail(400, '请说明想要的操作');
+    } else {
+      fields(body, ['threadId', 'text', 'model', 'image', 'draw', 'async', 'referenceId', 'requestId', 'drawPrompt']);
+    }
     if (body.draw !== undefined && typeof body.draw !== 'boolean') fail(400, '生图参数无效');
     if ((body.async !== undefined && typeof body.async !== 'boolean') || (body.async && !body.draw)) {
       fail(400, '只有生图请求可以在后台处理');
     }
     if (body.requestId !== undefined && (!body.async || typeof body.requestId !== 'string' ||
         !/^[A-Za-z0-9_-]{16,80}$/.test(body.requestId))) fail(400, '生图请求编号无效');
+    if (body.drawPrompt !== undefined && (!body.requestId || !validDrawPrompt(body.drawPrompt))) {
+      fail(400, '绘图指令无效');
+    }
     if (body.async) return startDrawing(user, body, config);
     ensureIdle(user.id);
     return runRequest(user.id, prepareSend(user, body, config));
@@ -472,19 +513,21 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       image = generatedImage(owner, referenceId, thread.id);
     }
     const key = decrypt(integrationToken, owner, config.secret);
-    if (text.includes(key)) fail(400, '请从问题中移除个人 API Key 后再发送');
+    if (text.includes(key) || body.drawPrompt?.includes(key) || body.drawPrompt?.includes(integrationToken)) {
+      fail(400, '请从问题中移除个人 API Key 后再发送');
+    }
     if (body.draw) checkImageQuota(owner);
-    const { draw } = body;
-    return () => complete(user, config, { thread, text, image, model, key, draw, referenceId, jobId });
+    const { draw, autoDraw, drawPrompt } = body;
+    return () => complete(user, config, { thread, text, image, model, key, draw, autoDraw, drawPrompt, referenceId, jobId });
   }
 
-  async function complete(user, config, { thread, text, image, model, key, draw, referenceId, jobId }) {
+  async function complete(user, config, { thread, text, image, model, key, draw, autoDraw, drawPrompt, referenceId, jobId }) {
     const owner = user.id;
     const history = thread?.messages || [];
     const reply = { role: 'assistant' };
     let jpeg;
     if (draw) {
-      const payload = { prompt: text, image };
+      const payload = { prompt: drawPrompt?.trim() ?? text, image };
       if (referenceId) {
         payload.image = jpegJson(image);
         // Only a verified, same-thread image can request relay-side resizing.
@@ -494,7 +537,18 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       reply.text = '图片已生成。';
       reply.generatedImage = randomUUID();
     } else {
-      const answer = await bridge(user, 'chat', { model, messages: context(history, text), image }, key);
+      const payload = { model, messages: context(history, text), image };
+      if (autoDraw) payload.image_sources = imageSources(history, image);
+      const answer = await bridge(user, 'chat', payload, key);
+      // This is an intermediate tool call. Only the client's separate, idempotent
+      // draw request commits the original user turn and its generated image.
+      if (answer.drawing) {
+        ensureCurrentKey(owner, config.secret);
+        if (thread && !db.prepare('SELECT 1 FROM ai_chat_threads WHERE id=? AND owner=?').get(thread.id, owner)) {
+          fail(404, '对话已删除');
+        }
+        return answer;
+      }
       reply.text = answer.text;
     }
     const question = { role: 'user', text };
@@ -506,9 +560,7 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     const updatedAt = Date.now();
     transaction(() => {
       // An account, key or thread may have been removed while the model was running.
-      if (!db.prepare('SELECT 1 FROM ai_chat_settings WHERE owner=? AND secret=?').get(owner, config.secret)) {
-        fail(409, '个人配置已更改，本次回复未保存');
-      }
+      ensureCurrentKey(owner, config.secret);
       if (thread) {
         const result = db.prepare('UPDATE ai_chat_threads SET messages=?,updated_at=? WHERE owner=? AND id=?')
           .run(JSON.stringify(history), updatedAt, owner, id);

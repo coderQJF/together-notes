@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { chatNotice, chatSendBody, isTransientChatError, waitForImage } from '../src/features/ai-chat/requests.ts'
-import { imageIntent } from '../src/features/ai-chat/image-intent.ts'
 
 const thread = { id: 'thread', messages: [], title: '画一只小狗', updatedAt: 1 }
 const done = { state: 'done', thread }
@@ -12,20 +11,21 @@ test('photo questions and edits include only the chosen image and no undefined n
   const upload = { data: image.data, mime: image.mime }
   const requestId = 'draw-test-request'
   const text = '生成动漫图'
-  const draw = { text, model, draw: true, async: true, requestId }
-  assert.equal(imageIntent(text, { hasPhoto: true }), true)
-  const body = chatSendBody({ text, model, image, attempt: { requestId, referenceId: undefined } })
+  const prompt = '按照片里的构图绘制动漫插画'
+  const draw = { text, model, draw: true, async: true, requestId, drawPrompt: prompt }
+  const body = chatSendBody({ text, model, image, autoDraw: true, attempt: { requestId, prompt, referenceId: undefined } })
   assert.deepEqual(body, { ...draw, image: upload })
-  const attempt = { requestId, referenceId: 'previous' }
+  const attempt = { requestId, prompt, referenceId: 'previous' }
   assert.deepEqual(chatSendBody({ text, model, image, attempt, threadId: thread.id }),
     { ...draw, threadId: thread.id, image: upload })
   assert.deepEqual(chatSendBody({ text, model, attempt, threadId: thread.id }),
     { ...draw, threadId: thread.id, referenceId: 'previous' })
-  assert.deepEqual(chatSendBody({ text, model, attempt: { requestId } }), draw)
+  assert.deepEqual(chatSendBody({ text, model, attempt: { requestId, prompt } }), draw)
   for (const question of ['这张照片里有什么？', '']) {
-    assert.equal(imageIntent(question, { hasPhoto: true }), false)
     assert.deepEqual(chatSendBody({ text: question, model, image }), { text: question, model, image: upload })
   }
+  assert.deepEqual(chatSendBody({ text: '', model, image, autoDraw: true }), { text: '', model, image: upload })
+  assert.deepEqual(chatSendBody({ text, model, image, autoDraw: true }), { text, model, image: upload, autoDraw: true })
 })
 
 test('chat surfaces precise errors independently of HTTP status and transport text', () => {

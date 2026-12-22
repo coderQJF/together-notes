@@ -10,16 +10,18 @@ type ChatSend = {
   model: string
   threadId?: string
   image?: ChatImage
-  attempt?: { requestId: string; referenceId?: string }
+  autoDraw?: boolean
+  attempt?: { requestId: string; referenceId?: string; prompt: string }
 }
 
 // Native transports can turn an undefined property into JSON null. Send just
 // one image source and never include a device path or preview in the payload.
-export function chatSendBody({ text, model, threadId, image, attempt }: ChatSend) {
+export function chatSendBody({ text, model, threadId, image, autoDraw, attempt }: ChatSend) {
   return {
     text, model,
     ...(threadId ? { threadId } : {}),
-    ...(attempt ? { draw: true, async: true, requestId: attempt.requestId } : {}),
+    ...(attempt ? { draw: true, async: true, requestId: attempt.requestId, drawPrompt: attempt.prompt } :
+      autoDraw && text.trim() ? { autoDraw: true } : {}),
     ...(image ? { image: { data: image.data, mime: image.mime } } :
       attempt?.referenceId ? { referenceId: attempt.referenceId } : {}),
   }

@@ -20,6 +20,22 @@ OUT = ROOT / "artifacts/qa-ai-chat"
 ORIGIN = "http://127.0.0.1:8087"
 SIZES = {320: 640, 390: 844, 430: 932, 1366: 820}
 SESSION = "test-chat-session"
+# Scripted model tool calls. The user's text stays in the thread, while the
+# image job receives a separate instruction and a single resolved source.
+DRAWINGS = {
+    "再来一张卡通图": ("original", "把上传的湖边落日照片改成卡通插画"),
+    "换成水彩风格": ("previous", "将上一张插画改成水彩画"),
+    "画一幅风景": ("new", "绘制一幅山川风景画"),
+    "画一只猫": ("new", "绘制一只小猫"),
+    "画一只兔子": ("new", "绘制一只白兔"),
+    "画一只小狗": ("new", "绘制一只小狗"),
+    "用上传的照片生成一张头像": ("original", "用上传的照片制作头像"),
+    "把照片转成漫画": ("upload", "将附图转换为漫画"),
+    "生成动漫图": ("upload", "将本次上传的照片改为动漫风格"),
+    "萌萌的卡通图": ("upload", "把本次照片改为萌系卡通图"),
+    "再给我生成卡通图": ("previous", "为上一张卡通插画绘制变体"),
+    "让它俩在草地上击个掌，像童话书里那样": ("upload", "将照片中的两只小狗画成在草地上击掌的童话插画"),
+}
 
 
 class Chat:
@@ -93,15 +109,21 @@ class Chat:
             assert set(self.photo) == {"data", "mime"} and "referenceId" not in body
             assert self.photo["mime"] == "image/jpeg"
             assert base64.b64decode(self.photo["data"], validate=True).startswith(b"\xff\xd8\xff")
-        if text == "把照片转成漫画":
-            return 504, {}
         question = dict(role="user", text=text, image=bool(body.get("image")), referenceId=body.get("referenceId"))
         if not body.get("draw"):
-            assert not any(key in body for key in ("requestId", "async", "referenceId"))
+            assert not any(key in body for key in ("draw", "requestId", "async", "drawPrompt", "referenceId"))
+            if text in DRAWINGS:
+                source, prompt = DRAWINGS[text]
+                assert body.get("autoDraw") is True
+                assert ("image" in body) == (source == "upload")
+                return 200, {"drawing": {"source": source, "prompt": prompt}}
             self.thread["messages"].extend([question, dict(role="assistant", text="这是湖边的落日。")])
             return 200, self.thread
         uid = body["requestId"]
         assert re.fullmatch(r"[A-Za-z0-9_-]{16,80}", uid) and body["async"]
+        assert not body.get("autoDraw") and body["drawPrompt"] == DRAWINGS[text][1]
+        if text == "把照片转成漫画":
+            return 504, {}
         if uid not in self.jobs:
             self.jobs[uid] = {"polls": 0, "error": text == "画一只猫"}
             if not self.jobs[uid]["error"]:
@@ -137,8 +159,13 @@ def check(browser, width):
                 return !b.width || (b.left >= -1 && b.right <= innerWidth + 1)
             })"""), name
 
+    def expect_single_composer():
+        expect(page.locator('[aria-label="改成卡通"],[aria-label="按图生成"]')).to_have_count(0)
+        expect(control("发送消息")).to_be_in_viewport()
+
     def send(text):
         message.fill(text)
+        expect_single_composer()
         control("发送消息").click()
         assert "单独计费" not in page.locator("body").inner_text()
         expect(page.locator(".uni-modal__bd,.draw-mode,.draw-photo")).to_have_count(0)
@@ -150,27 +177,34 @@ def check(browser, width):
         expect(images.last.locator(".picture")).to_be_in_viewport()
         expect(message).to_have_value("")
 
-    def draw_once(text, *, by_photo=False, reference_id=None):
-        before, jobs, count = len(chat.posts), set(chat.jobs), images.count()
-        if by_photo:
-            message.fill(text)
-            expect(control("按图生成")).to_be_in_viewport()
-            capture("by-photo")
-            control("按图生成").click()
-        else:
-            send(text)
-        expect(page.locator(".waiting")).to_contain_text("正在生成图片")
-        rendered(count + 1)
-        assert len(chat.posts) == before + 1, "one action should submit exactly one generation"
-        body = chat.posts[-1]
-        assert body["text"] == text and body["threadId"] == chat.thread["id"]
+    def assert_tool_call(before, text, reference_id=None):
+        assert len(chat.posts) == before + 2, "expected one model call and one image request"
+        turn, body = chat.posts[before:]
+        assert turn.get("autoDraw") is True and not turn.get("draw")
         assert body["draw"] is True and body["async"] is True
-        uid = body["requestId"]
-        assert set(chat.jobs) - jobs == {uid} and chat.jobs[uid]["polls"] >= 2
-        if reference_id:
-            assert body["referenceId"] == reference_id and "image" not in body
+        assert turn["text"] == body["text"] == text
+        assert turn["model"] == body["model"]
+        assert turn["threadId"] == body["threadId"] == chat.thread["id"]
+        source, prompt = DRAWINGS[text]
+        assert body["drawPrompt"] == prompt
+        if source == "previous":
+            assert reference_id and body["referenceId"] == reference_id and "image" not in body
+        elif source == "new":
+            assert "image" not in body and "referenceId" not in body
         else:
-            assert body["image"] and "referenceId" not in body
+            expected = turn["image"] if source == "upload" else chat.posts[0]["image"]
+            assert body["image"] == expected and "referenceId" not in body
+        return body["requestId"]
+
+    def draw_once(text, *, reference_id=None, pending_capture=None):
+        before, jobs, count = len(chat.posts), set(chat.jobs), images.count()
+        send(text)
+        expect(page.locator(".waiting")).to_contain_text("正在生成图片")
+        if pending_capture:
+            capture(pending_capture)
+        rendered(count + 1)
+        uid = assert_tool_call(before, text, reference_id)
+        assert set(chat.jobs) - jobs == {uid} and chat.jobs[uid]["polls"] >= 2
         return uid
 
     try:
@@ -201,29 +235,24 @@ def check(browser, width):
                 page.locator(".options").get_by_text("相册").first.click()
             chooser.value.set_files(dict(name="lake.png", mimeType="image/png", buffer=base64.b64decode(data)))
             expect(control("移除图片")).to_be_visible()
+            expect_single_composer()
 
         choose_photo()
         send("这张照片里有什么？")
         expect(page.get_by_text("这是湖边的落日。").first).to_be_visible()
         assert len(chat.posts) == 1 and chat.photo and not chat.posts[-1].get("draw")
-        send("再来一张卡通图")
-        expect(page.locator(".waiting")).to_contain_text("正在生成图片")
-        capture("pending")
-        rendered(1)
-        assert len(chat.posts) == 2 and chat.posts[-1]["image"] == chat.posts[-2]["image"]
+        lake = draw_once("再来一张卡通图", pending_capture="pending")
         with page.expect_download() as download:
             images.last.get_by_text("下载图片").first.click()
         assert download.value.path().read_bytes() == chat.generated
-        send("换成水彩风格")
-        rendered(2)
-        assert chat.posts[-1]["referenceId"] == chat.posts[-2]["requestId"] and not chat.posts[-1].get("image")
+        draw_once("换成水彩风格", reference_id=lake)
         capture("follow-up")
+        before = len(chat.posts)
         send("帮我生成一段绘画提示词")
         expect(message).to_have_value("")
+        assert len(chat.posts) == before + 1
         assert not chat.posts[-1].get("draw") and not chat.posts[-1].get("image")
-        send("画一幅风景")
-        rendered(3)
-        assert not chat.posts[-1].get("referenceId") and not chat.posts[-1].get("image")
+        draw_once("画一幅风景")
         for text, title, name in [("画一只猫", "OpenAI API 额度已用完", "quota"),
                                   ("断开测试", "电脑中转已断开", "offline"),
                                   ("代理测试", "电脑代理连接失败", "proxy"),
@@ -232,21 +261,28 @@ def check(browser, width):
             send(text)
             expect(notice).to_have_text(title)
             expect(message).to_have_value(text)
-            assert len(chat.posts) == before + 1
+            if name == "quota":
+                assert_tool_call(before, text)
+            else:
+                assert len(chat.posts) == before + 1
             if name in ("offline", "proxy"):
                 expect(page.locator(".model .dot.online")).to_have_count(int(name == "proxy"))
             capture(name)
             control("关闭提示").click()
+        before, jobs = len(chat.posts), set(chat.jobs)
         send("画一只兔子")
         expect(notice).to_be_visible()
-        assert chat.posts[-1]["text"] == "画一只兔子"
+        rabbit = assert_tool_call(before, "画一只兔子")
         send("画一只兔子")
         rendered(4)
-        assert chat.posts[-1]["requestId"] == chat.posts[-2]["requestId"]
+        assert len(chat.posts) == before + 3 and chat.posts[-1] == chat.posts[-2], "retry only the same draw POST"
+        assert set(chat.jobs) - jobs == {rabbit}
         if width == 390:
             chat.offline_polls = 3
+            before = len(chat.posts)
             send("画一只小狗")
             expect(notice).to_be_visible(timeout=11000)
+            assert_tool_call(before, "画一只小狗")
             before = len(chat.posts)
             send("画一只小狗")
             rendered(5)
@@ -263,20 +299,23 @@ def check(browser, width):
             before = len(chat.posts)
             send("用上传的照片生成一张头像")
             expect(page.locator(".notice")).to_contain_text("重新选择")
-            assert len(chat.posts) == before, "a reopened thread cannot silently reuse a private upload"
+            assert len(chat.posts) == before + 1 and chat.posts[-1]["autoDraw"] is True
+            assert not chat.posts[-1].get("draw") and "image" not in chat.posts[-1]
+            attempts = set()
             for _ in range(2):
                 choose_photo()
+                before = len(chat.posts)
                 send("把照片转成漫画")
                 expect(notice).to_be_visible()
+                attempts.add(assert_tool_call(before, "把照片转成漫画"))
                 expect(control("移除图片")).to_be_visible()
                 control("移除图片").click()
-            assert chat.posts[-1]["requestId"] != chat.posts[-2]["requestId"]
+            assert len(attempts) == 2, "replacing the upload must start a separate request"
             capture("replacement")
         # An explicit album upload must win even when this thread already has generated images.
         message.fill("")
         choose_photo()
-        expect(control("改成卡通")).to_be_in_viewport()
-        expect(control("按图生成")).to_have_count(0)
+        expect(message).to_have_value("")
         capture("album")
         assert page.locator(".photo").evaluate("""photo => {
             const thumb = photo.getBoundingClientRect()
@@ -287,30 +326,21 @@ def check(browser, width):
                 dot.bottom < thumb.bottom && Math.abs(hit.left + hit.width / 2 - dot.left - dot.width / 2) <= 1 &&
                 Math.abs(hit.top + hit.height / 2 - dot.top - dot.height / 2) <= 1
         }""")
-        before = len(chat.posts)
-        control("改成卡通").click()
-        expect(message).to_have_value("把这张照片改成可爱的卡通插画")
-        expect(control("改成卡通")).to_have_count(0)
-        expect(control("按图生成")).to_be_in_viewport()
-        expect(control("移除图片")).to_be_visible()
-        capture("cartoon")
-        assert len(chat.posts) == before, "the example only fills an editable draft"
-        message.fill("")
         control("移除图片").click()
         expect(page.locator(".photo")).to_have_count(0)
-        expect(control("改成卡通")).to_have_count(0)
-        expect(control("按图生成")).to_have_count(0)
         choose_photo()
-        before = images.count()
-        send("生成动漫图")
-        rendered(before + 1)
-        assert chat.posts[-1]["draw"] and chat.posts[-1]["image"] and "referenceId" not in chat.posts[-1]
+        draw_once("生成动漫图")
         capture("album-edit")
 
+        before = len(chat.posts)
         choose_photo()
+        message.fill("萌萌的卡通图")
+        expect_single_composer()
+        capture("cartoon")
+        assert len(chat.posts) == before, "selecting a photo and typing should not send anything"
         cartoon = draw_once("萌萌的卡通图")
         draw_once("再给我生成卡通图", reference_id=cartoon)
-        # The same neutral caption is a question via the arrow and an edit via the photo button.
+        # A neutral caption should stay in chat even immediately after an image edit.
         caption = "暖色的光洒在草地上"
         choose_photo()
         before = len(chat.posts)
@@ -318,10 +348,11 @@ def check(browser, width):
         expect(message).to_have_value("")
         assert len(chat.posts) == before + 1 and not chat.posts[-1].get("draw")
         assert chat.posts[-1]["text"] == caption and chat.posts[-1]["image"]
+        capture("photo-chat")
         choose_photo()
-        draw_once(caption, by_photo=True)
-        capture("by-photo-result")
-        print(f"{width}px OK, {len(chat.posts)} sends, {len(chat.jobs)} image jobs", flush=True)
+        draw_once("让它俩在草地上击个掌，像童话书里那样")
+        capture("natural-edit")
+        print(f"{width}px OK, {len(chat.posts)} POSTs, {len(chat.jobs)} image jobs", flush=True)
     except Exception:
         page.screenshot(path=OUT / f"{width}-failed.png")
         print(width, "fixture errors", chat.failures, flush=True)

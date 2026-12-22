@@ -2,7 +2,7 @@
   "name": "小记",
   "appid": "__UNI__10E8CA8",
   "description": "备忘录与双人提醒",
-  "versionName": "1.5.1",
+  "versionName": "1.5.2",
   "versionCode": 45,
   "uni-app-x": {
     "vapor": true,
