@@ -47,6 +47,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Withdraw the 1.3.1 update from incompatible Android builds
+        env:
+          SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
+          ECS_HOST: ${{ secrets.ECS_HOST }}
+          ECS_USER: ${{ secrets.ECS_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$ECS_HOST" >> ~/.ssh/known_hosts
+          ssh "$ECS_USER@$ECS_HOST" 'set -e
+            cd /opt/together-notes/current/dist/build/h5/app-updates
+            file=vapor/android/latest.json
+            if [ -f "$file" ] && grep -q 21c0ec9a3900d6dc9a5a98eed040e8db549ede8747e46fe0c2ca1cbb01e78b5c "$file"; then
+              mv "$file" /opt/together-notes/shared/withdrawn-1.3.1-android.json
+            fi'
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:

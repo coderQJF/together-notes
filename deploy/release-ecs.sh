@@ -34,7 +34,9 @@ if [ -n "$previous" ]; then
   for name in latest.json __UNI__10E8CA8-0.11.3.wgt; do
     install -m 644 "$legacy/$name" "$updates/$name"
   done
-  if [ -f "$legacy/vapor/android/latest.json" ] && [ ! -f "$updates/vapor/android/latest.json" ]; then
+  # 1.3.0 lacks the Zstandard decompressor. Never restore its withdrawn update.
+  if [ -f "$legacy/vapor/android/latest.json" ] && [ ! -f "$updates/vapor/android/latest.json" ] &&
+     ! grep -q '21c0ec9a3900d6dc9a5a98eed040e8db549ede8747e46fe0c2ca1cbb01e78b5c' "$legacy/vapor/android/latest.json"; then
     install -d -m 755 "$updates/vapor/android"
     cp -p "$legacy/vapor/android/"*.wgt "$legacy/vapor/android/latest.json" "$updates/vapor/android/"
   fi
