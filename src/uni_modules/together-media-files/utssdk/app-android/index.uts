@@ -1,4 +1,13 @@
-import { ImportReaderText, SaveGameFile, DownloadGameFile, GameFileMatches, DeleteGameFile } from '../interface.uts'
+import { ImportReaderText, SaveAlbumJpeg, SaveGameFile, DownloadGameFile, GameFileMatches, DeleteGameFile } from '../interface.uts'
+
+export const saveAlbumJpeg: SaveAlbumJpeg = function (path: string, complete: (error: string) => void) {
+  const context = UTSAndroid.getAppContext()
+  if (context == null) {
+    complete('暂时无法访问系统相册，请稍后重试')
+    return
+  }
+  AlbumJpeg.save(context, UTSAndroid.convert2AbsFullPath(path), complete)
+}
 
 export const importReaderText: ImportReaderText = function (
   path: string,

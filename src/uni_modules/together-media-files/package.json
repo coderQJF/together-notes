@@ -1,8 +1,8 @@
 {
   "id": "together-media-files",
-  "displayName": "小记阅读和游戏文件",
+  "displayName": "小记媒体文件",
   "version": "1.0.0",
-  "description": "Android 文档导入与 GBA 私有缓存",
+  "description": "Android 相册保存、文档导入与 GBA 私有缓存",
   "engines": {
     "HBuilderX": "^5.26"
   },
@@ -10,7 +10,7 @@
     "type": "uts",
     "declaration": {
       "ads": "无",
-      "data": "仅读取用户选取的文件和游戏缓存，不上传",
+      "data": "读取用户选取的文件和游戏缓存，按用户操作保存图片到相册，不上传",
       "permissions": "无新增权限"
     }
   },

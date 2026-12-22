@@ -1,3 +1,5 @@
+export type SaveAlbumJpeg = (path: string, complete: (error: string) => void) => void
+
 export type ImportReaderText = (
   path: string,
   progress: (bytes: number, decoding: boolean) => void,

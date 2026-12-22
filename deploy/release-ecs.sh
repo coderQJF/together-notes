@@ -73,7 +73,7 @@ for (const channel of ['/app-updates', '/app-updates/vapor/android']) {
     assert.match(update.resourceVersion, /^[1-9]\d*\.\d+\.\d+$/)
     assert.match(update.nativeMinVersion, /^[1-9]\d*\.\d+\.\d+$/)
     const [major, minor] = update.nativeMinVersion.split('.').map(Number)
-    assert(major > 1 || minor >= 4, 'Older Android bases lack the WGT decompression module')
+    assert(major > 1 || minor >= 5, 'Older Android bases lack the native album writer')
     assert(Number.isSafeInteger(update.compilerRuleVersion) && update.compilerRuleVersion > 0)
     assert.equal(update.wgtUrl, channel + '/' + update.appId + '-' + update.resourceVersion + '-' + update.sha256.slice(0, 12) + '.wgt')
   }

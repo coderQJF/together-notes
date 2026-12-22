@@ -51,8 +51,8 @@ export async function readAppTarget() {
     throw new Error('请核对 package.json 和 manifest.json 中的版本号')
   }
   const { nativeMinVersion, nativeRuntimeVersion, compilerRuleVersion } = updateConfig
-  if (!appVersion.test(nativeMinVersion) || compareVersions(nativeMinVersion, '1.4.0') < 0 || compareVersions(nativeMinVersion, version) > 0) {
-    throw new Error('安卓 1.4.0 之前的基座缺少 WGT 解压组件，最低原生版本必须在 1.4.0 与当前资源版本之间')
+  if (!appVersion.test(nativeMinVersion) || compareVersions(nativeMinVersion, '1.5.0') < 0 || compareVersions(nativeMinVersion, version) > 0) {
+    throw new Error('安卓相册写入组件要求最低原生版本在 1.5.0 与当前资源版本之间')
   }
   return { appId, version, versionCode, nativeRuntimeVersion, compilerRuleVersion, updateConfig }
 }

@@ -126,7 +126,7 @@ async function verifyNativeCapabilities(decodedDirectory, target) {
   if (!reconfigurable) throw new Error('APK 缺少 Android 12+ 桌面小工具重新配置声明')
   if (!thirtyMinuteQuoteRefresh) throw new Error('APK 桌面小工具缺少 30 分钟句读刷新配置')
   await verifyNativeClasses(decodedDirectory)
-  console.log('已验证 APK 包含 WGT 解压能力、桌面小工具、本地提醒、原生操作/存档管理及 ARM64/ARMv7 mGBA 核心。')
+  console.log('已验证 APK 包含 WGT 解压能力、相册写入、桌面小工具、本地提醒、原生操作/存档管理及 ARM64/ARMv7 mGBA 核心。')
 }
 
 export async function verifyNativeClasses(decodedDirectory) {
@@ -135,6 +135,7 @@ export async function verifyNativeClasses(decodedDirectory) {
     .map(entry => resolve(decodedDirectory, entry.name))
   // A DEX string may only reference a missing class. Require its definition
   // in one of the decoded DEX files before shipping a WGT-capable APK.
+  const albumClass = 'uts/sdk/modules/togetherMediaFiles/AlbumJpeg'
   const classes = [
     'io/dcloud/uniapp/extapi/UniInstallWgtKt',
     'io/dcloud/uniapp/extapi/UniFileSystemManagerKt',
@@ -142,10 +143,23 @@ export async function verifyNativeClasses(decodedDirectory) {
     'io/dcloud/uniapp/extapi/UniZstdDecompressKt',
     'uts/sdk/modules/DCloudUniZstdDecompress/UniZstdDecompress',
     ...['NativeGbaView', 'GbaPlayerMenu', 'GbaSaveStore', 'GbaInput'].map(name => 'uts/sdk/modules/togetherNativeGba/' + name),
+    albumClass,
   ]
   for (const path of classes) {
-    if (!dexDirectories.some(directory => existsSync(resolve(directory, path + '.smali')))) {
+    const directory = dexDirectories.find(dir => existsSync(resolve(dir, path + '.smali')))
+    if (!directory) {
       throw new Error(`APK 缺少原生实现类 ${path}`)
+    }
+    if (path === albumClass) {
+      // Require the actual scoped-storage calls in AlbumJpeg, not references in a bundled SDK.
+      const smali = await readFile(resolve(directory, path + '.smali'), 'utf8')
+      if (!/^\s*sget-object .*, Landroid\/provider\/MediaStore\$Images\$Media;->EXTERNAL_CONTENT_URI:/m.test(smali)) {
+        throw new Error('APK 的 AlbumJpeg 缺少 MediaStore 图片集合')
+      }
+      const calls = new Set(Array.from(smali.matchAll(/^\s*invoke-virtual(?:\/range)? \{[^}]*\}, Landroid\/content\/ContentResolver;->(\w+)\(/gm), match => match[1]))
+      for (const method of ['insert', 'openOutputStream', 'update', 'delete']) {
+        if (!calls.has(method)) throw new Error('APK 的 AlbumJpeg 缺少 MediaStore 写入操作 ' + method)
+      }
     }
   }
 }

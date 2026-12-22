@@ -1,3 +1,6 @@
+/** Empty on success, 'legacy' on Android 9 or earlier, otherwise a displayable error. */
+export function saveAlbumJpeg(path: string, complete: (error: string) => void): void
+
 export function importReaderText(
   path: string,
   progress: (bytes: number, decoding: boolean) => void,

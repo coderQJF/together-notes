@@ -202,7 +202,8 @@ if(path==='/operations/novels'&&req.method==='POST'){const title=String(b.title|
   if(path.startsWith('/ai-chat/')){
    const result=await aiChat.route(user,req.method,path.slice('/ai-chat'.length),b,url.searchParams.get('format'));
    if(!Buffer.isBuffer(result))return send(200,result);
-   res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':result.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','X-Request-Id':requestId});
+   // Android download clients derive the local filename from this header or the extensionless URL.
+   res.writeHead(200,{'Content-Type':'image/jpeg','Content-Disposition':'inline; filename="notes-ai-'+requestId+'.jpg"','Content-Length':result.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','X-Request-Id':requestId});
    return res.end(result);
   }
   if(path==='/water/entries'&&req.method==='GET')return send(200,waterLog.list(user.id));

@@ -10,6 +10,7 @@ import ts from 'typescript'
 function runtime(target) {
   const flags = new Set(target === 'APP-ANDROID' ? ['APP-ANDROID', 'APP'] : [target])
   const files = new Map(), storage = new Map(), modules = new Map()
+  if (target === 'APP-ANDROID') modules.set('uni_modules/together-media-files', {})
   const env = {
     USER_DATA_PATH: 'unifile://files', CACHE_PATH: 'unifile://cache',
     ANDROID_INTERNAL_SANDBOX_PATH: 'unifile://internal', SANDBOX_PATH: 'unifile://sandbox',
@@ -162,6 +163,70 @@ for (const target of ['WEB', 'MP-WEIXIN', 'APP-ANDROID']) {
     assert.equal(storage.has('session'), false)
     await assert.rejects(download(), { code: 'LOGIN_REQUIRED' })
     assert.equal(files.size, 0)
+  })
+}
+
+test('Android saves the original JPEG through MediaStore and surfaces native failures without retrying', async () => {
+  const { load, uni } = runtime('APP-ANDROID')
+  const file = 'unifile://cache/generated.jpg'
+  const toasts = []
+  const callbacks = []
+  uni.showToast = options => toasts.push(options.title)
+  uni.saveImageToPhotosAlbum = () => assert.fail('modern Android must not prompt for legacy storage access')
+  load('uni_modules/together-media-files').saveAlbumJpeg = (path, complete) => {
+    assert.equal(path, file)
+    callbacks.push(complete)
+  }
+  const { saveGeneratedImage } = load('features/ai-chat/generated-image')
+  const saved = saveGeneratedImage(file)
+  assert.deepEqual(toasts, [])
+  callbacks.shift()('')
+  await saved
+  assert.deepEqual(toasts, ['已保存到相册'])
+  for (const message of ['相册拒绝写入', '可用空间不足']) {
+    const failed = saveGeneratedImage(file)
+    callbacks.shift()(message)
+    await assert.rejects(failed, { message })
+  }
+  assert.deepEqual(toasts, ['已保存到相册'])
+  assert.equal(callbacks.length, 0)
+})
+
+for (const target of ['APP-ANDROID', 'MP-WEIXIN']) {
+  test(target + ' handles permission denial and cancellation when using the platform album API', async () => {
+    const { load, uni } = runtime(target)
+    const file = target === 'APP-ANDROID' ? 'unifile://cache/image.jpg' : 'wxfile://tmp/image.jpg'
+    if (target === 'APP-ANDROID') {
+      load('uni_modules/together-media-files').saveAlbumJpeg = (path, complete) => {
+        assert.equal(path, file)
+        complete('legacy')
+      }
+    }
+    const { saveGeneratedImage } = load('features/ai-chat/generated-image')
+    const toasts = []
+    let error
+    uni.showToast = options => toasts.push(options.title)
+    uni.saveImageToPhotosAlbum = ({ filePath, success, fail }) => {
+      assert.equal(filePath, file)
+      if (error) fail(error)
+      else success()
+    }
+    await saveGeneratedImage(file)
+    assert.deepEqual(toasts, ['已保存到相册'])
+    error = { errMsg: 'saveImageToPhotosAlbum:fail cancel' }
+    await saveGeneratedImage(file)
+    if (target === 'APP-ANDROID') {
+      error = { errCode: 1101005 }
+      await assert.rejects(saveGeneratedImage(file), /存储权限/)
+      error = { errCode: 1101003 }
+      await assert.rejects(saveGeneratedImage(file), /缓存已失效/)
+    } else {
+      error = { errno: 112 }
+      await assert.rejects(saveGeneratedImage(file), /隐私保护指引/)
+      error = { errMsg: 'saveImageToPhotosAlbum:fail auth deny' }
+      await assert.rejects(saveGeneratedImage(file), /微信小程序设置/)
+    }
+    assert.deepEqual(toasts, ['已保存到相册'])
   })
 }
 

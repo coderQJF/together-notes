@@ -12,7 +12,7 @@ import { assertUnsignedInput, verifyAndroidIdentity, verifyNativeClasses, verify
 import { canInstallResourceUpdate } from '../src/services/app-update-rules.ts'
 
 const target = {
-  appId: '__UNI__1234567', packageName: 'cn.coderf.togethernotes', version: '1.4.1', versionCode: 44,
+  appId: '__UNI__1234567', packageName: 'cn.coderf.togethernotes', version: '1.5.1', versionCode: 45,
   abis: ['arm64-v8a', 'armeabi-v7a'], nativeRuntimeVersion: '5.39', compilerRuleVersion: 2,
 }
 const compiler = { vapor: true, compilerVersion: '5.39', minRuntimeVersion: '5.31', compilerRuleVersion: 2 }
@@ -81,7 +81,7 @@ test('WGT packaging never fabricates an artifact or changes the classic update c
     appid: target.appId, versionName: target.version, versionCode: target.versionCode, 'uni-app-x': { vapor: true },
   }))
   await writeFile(resolve(dir, 'app-update.json'), JSON.stringify({
-    nativeMinVersion: '1.4.0', nativeRuntimeVersion: target.nativeRuntimeVersion, compilerRuleVersion: target.compilerRuleVersion,
+    nativeMinVersion: '1.5.0', nativeRuntimeVersion: target.nativeRuntimeVersion, compilerRuleVersion: target.compilerRuleVersion,
   }))
   await writeFile(classic, '0.11.3')
   const run = () => spawnSync(process.execPath, [resolve('scripts/package-app-update.mjs')], {
@@ -100,20 +100,20 @@ test('WGT packaging never fabricates an artifact or changes the classic update c
   assert.equal(latest.size, bytes.length)
   assert.deepEqual(await readFile(resolve(web, latest.wgtUrl.slice(1))), bytes)
   assert.equal(canInstallResourceUpdate(latest, {
-    appId: target.appId, compilerRuleVersion: 2, nativeVersion: '1.4.0', resourceVersion: '1.4.0',
+    appId: target.appId, compilerRuleVersion: 2, nativeVersion: '1.5.0', resourceVersion: '1.5.0',
   }), true)
   assert.equal(canInstallResourceUpdate(latest, {
-    appId: target.appId, compilerRuleVersion: 2, nativeVersion: '1.3.0', resourceVersion: '1.3.0',
+    appId: target.appId, compilerRuleVersion: 2, nativeVersion: '1.4.0', resourceVersion: '1.4.0',
   }), false)
   await writeFile(path, fixture().toBuffer())
   assert.notEqual(run().status, 0)
   await writeFile(path, bytes)
   await writeFile(resolve(dir, 'app-update.json'), JSON.stringify({
-    nativeMinVersion: '1.3.0', nativeRuntimeVersion: target.nativeRuntimeVersion, compilerRuleVersion: target.compilerRuleVersion,
+    nativeMinVersion: '1.4.0', nativeRuntimeVersion: target.nativeRuntimeVersion, compilerRuleVersion: target.compilerRuleVersion,
   }))
   const incompatible = run()
   assert.notEqual(incompatible.status, 0)
-  assert.match(incompatible.stderr, /WGT 解压组件/)
+  assert.match(incompatible.stderr, /相册写入组件/)
   assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), latest)
   assert.equal(await readFile(classic, 'utf8'), '0.11.3')
 })
@@ -125,12 +125,12 @@ test('Android APK must retain the original release signature and package identit
   assert.throws(() => verifyReleaseSignature(signer, 'cd'.repeat(32)), /证书/)
   assert.throws(() => verifyReleaseSignature(signer + '\n' + signer, fingerprint), /证书/)
   const manifest = `<manifest package="${target.packageName}"><meta-data android:name="DCLOUD_UNI_APPID" android:value="${target.appId}"/>`
-  const yml = "versionInfo:\n  versionCode: '44'\n  versionName: 1.4.1"
+  const yml = "versionInfo:\n  versionCode: '45'\n  versionName: 1.5.1"
   assert.doesNotThrow(() => verifyAndroidIdentity(manifest, yml, target))
   assert.throws(() => verifyAndroidIdentity(manifest.replace(target.packageName, 'cn.other'), yml, target), /包名/)
   assert.throws(() => verifyAndroidIdentity(manifest.replace(target.appId, '__UNI__OTHER'), yml, target), /AppID/)
-  assert.throws(() => verifyAndroidIdentity(manifest, yml.replace('44', '43'), target), /版本/)
-  assert.throws(() => verifyAndroidIdentity(manifest, yml.replace('1.4.1', '0.11.3'), target), /版本/)
+  assert.throws(() => verifyAndroidIdentity(manifest, yml.replace('45', '44'), target), /版本/)
+  assert.throws(() => verifyAndroidIdentity(manifest, yml.replace('1.5.1', '0.11.3'), target), /版本/)
 })
 
 test('Android APK must carry Vapor bytecode, mGBA and WGT decompression for every target ABI', () => {
@@ -150,7 +150,7 @@ test('Android APK must carry Vapor bytecode, mGBA and WGT decompression for ever
   assert.throws(() => verifyVaporApk(apk, target), /字节码/)
 })
 
-test('WGT installer references alone cannot satisfy the decoder class check across DEX files', async t => {
+test('release DEX files must define the WGT decoder and implement MediaStore album writes', async t => {
   const dir = await mkdtemp(resolve('.vapor-classes-test-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const api = resolve(dir, 'smali_classes3/io/dcloud/uniapp/extapi')
@@ -167,6 +167,23 @@ test('WGT installer references alone cannot satisfy the decoder class check acro
   await writeFile(resolve(api, 'UniZstdDecompressKt.smali'), 'UniZstdDecompressKt')
   await assert.rejects(verifyNativeClasses(dir), /DCloudUniZstdDecompress/)
   await writeFile(resolve(zstd, 'UniZstdDecompress.smali'), 'UniZstdDecompress')
+  const media = resolve(dir, 'smali_classes2/uts/sdk/modules/togetherMediaFiles')
+  await mkdir(media, { recursive: true })
+  const album = resolve(media, 'AlbumJpeg.smali')
+  const instructions = [
+    'sget-object v0, Landroid/provider/MediaStore$Images$Media;->EXTERNAL_CONTENT_URI:Landroid/net/Uri;',
+    'invoke-virtual {v1, v0, v2}, Landroid/content/ContentResolver;->insert(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;',
+    'invoke-virtual/range {v1 .. v5}, Landroid/content/ContentResolver;->update(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I',
+    'invoke-virtual {v1, v0, v2, v3}, Landroid/content/ContentResolver;->delete(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I',
+    'invoke-virtual {v1, v0, v2}, Landroid/content/ContentResolver;->openOutputStream(Landroid/net/Uri;Ljava/lang/String;)Ljava/io/OutputStream;',
+  ]
+  await writeFile(resolve(media, 'Unrelated.smali'), instructions.join('\n'))
+  await assert.rejects(verifyNativeClasses(dir), /togetherMediaFiles\/AlbumJpeg/)
+  await writeFile(album, instructions.slice(1).join('\n'))
+  await assert.rejects(verifyNativeClasses(dir), /MediaStore 图片集合/)
+  await writeFile(album, instructions.slice(0, -1).join('\n'))
+  await assert.rejects(verifyNativeClasses(dir), /MediaStore 写入操作 openOutputStream/)
+  await writeFile(album, instructions.join('\n'))
   await verifyNativeClasses(dir)
 })
 

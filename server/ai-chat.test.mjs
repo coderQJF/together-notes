@@ -260,6 +260,7 @@ test('large JPEGs are private, available to older clients and only re-edited thr
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  assert.equal(response.headers.get('content-disposition'), 'inline; filename="notes-ai-' + response.headers.get('x-request-id') + '.jpg"');
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(response.headers.get('content-length'), String(jpg.length));
   assert.ok(jpg.equals(await response.bytes()));

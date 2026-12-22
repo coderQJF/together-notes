@@ -1,4 +1,7 @@
 import { remoteGeneratedImage } from '@/services/api'
+// #ifdef APP-ANDROID
+import { saveAlbumJpeg } from '@/uni_modules/together-media-files'
+// #endif
 
 export type LocalImage = { url: string; release(): void }
 
@@ -65,22 +68,40 @@ export async function loadGeneratedImage(imageId: string, current: () => boolean
   }
 }
 
-export function saveGeneratedImage(url: string) {
+export async function saveGeneratedImage(url: string) {
   // #ifdef WEB
   const link = document.createElement('a')
   link.href = url
   link.download = `小记-AI-${Date.now()}.jpg`
   document.body.appendChild(link)
   try { link.click() } finally { link.remove() }
-  return Promise.resolve()
+  return
   // #endif
   // #ifndef WEB
+  const saved = () => uni.showToast({ title: '已保存到相册', icon: 'success' })
+  // #ifdef APP-ANDROID
+  const result = await new Promise<string>(resolve => saveAlbumJpeg(url, resolve))
+  if (!result) {
+    saved()
+    return
+  }
+  // Android 9 and earlier still need the system write permission.
+  if (result !== 'legacy') throw new Error(result)
+  // #endif
   return new Promise<void>((resolve, reject) => uni.saveImageToPhotosAlbum({
     filePath: url,
-    success: () => { uni.showToast({ title: '已保存到相册', icon: 'success' }); resolve() },
+    success: () => { saved(); resolve() },
     fail: error => {
       const message = error.errMsg || ''
       if (/cancel|取消/i.test(message)) return resolve()
+      // #ifdef APP-ANDROID
+      if (Number(error.errCode) === 1101005 || /permission|denied|权限/i.test(message)) {
+        return reject(new Error('保存图片需要存储权限，请在系统设置中允许小记写入存储空间。'))
+      }
+      if (Number(error.errCode) === 1101003) {
+        return reject(new Error('图片缓存已失效，请重新打开对话加载原图'))
+      }
+      // #endif
       // #ifdef MP-WEIXIN
       if (Number((error as {errno?: number}).errno) === 112 || /not declared in the privacy|隐私.*未声明/i.test(message)) {
         return reject(new Error('请联系管理员在微信小程序《用户隐私保护指引》中声明保存到相册的用途。'))
@@ -90,7 +111,7 @@ export function saveGeneratedImage(url: string) {
         return reject(new Error('请在微信小程序设置中允许保存到相册，并检查微信的系统相册权限。'))
       }
       // #endif
-      reject(new Error('保存失败，请检查系统相册权限和手机可用空间后重试。'))
+      reject(new Error('保存失败，请检查手机可用空间后重试。'))
     },
   }))
   // #endif

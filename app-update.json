@@ -1,7 +1,7 @@
 {
-  "nativeMinVersion": "1.4.0",
+  "nativeMinVersion": "1.5.0",
   "nativeRuntimeVersion": "5.39",
   "compilerRuleVersion": 2,
-  "releaseNotes": "AI 绘图和照片编辑支持 4K 输出，单张生成图最大 100 MiB。修复安卓原生热更新解压依赖。请用完整安装包覆盖升级，保留应用数据。",
+  "releaseNotes": "修复安卓保存 AI 图片到相册失败的问题。安卓 10 及以上可直接保存原图到相册的小记目录。请覆盖安装完整 APK，保留本机数据。",
   "mandatory": false
 }
