@@ -91,6 +91,8 @@ const foundation = ['app-common','app-runtime','breakpad-build','uts-runtime','e
 const required = Object.keys(manifest['app-android'].distribute.modules)
 // Vapor integrates swiper. Canvas and audio have platform-specific AAR names.
 const appAars = libs([...foundation, ...required.filter(name => !['uni-canvas','uni-audio','uni-swiper'].includes(name)),
+  // The offline SDK ships the WGT worker's Zstandard decoder separately.
+  ...(required.includes('uni-install-wgt') ? ['uni-zstd-decompress'] : []),
   'uni-canvas-component','uni-canvas-dom2','uni-createInnerAudioContext','nativeobj-preview','audio-mp3aac',
   'uni-base64ToArrayBuffer','uni-modal','uni-actionSheet','uni-showLoading','uni-loading','uni-requestSystemPermission'])
 const pluginAars = libs(['app-common','uts-runtime','app-runtime','ext-component','uni-uasm','uni-storage',

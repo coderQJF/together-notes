@@ -62,6 +62,11 @@ export function verifyVaporApk(apk, target) {
   if (abis.size !== target.abis.length || !target.abis.every(abi => abis.has(abi) && names.has(`lib/${abi}/libmgba_libretro.so`))) {
     throw new Error('APK ABI 或 mGBA 核心与目标配置不一致')
   }
+  for (const abi of target.abis) {
+    for (const library of ['libUasmUniZstdDecompress.so', 'libc++_shared.so']) {
+      if (!names.has(`lib/${abi}/${library}`)) throw new Error(`APK 缺少 WGT 解压依赖 ${abi}/${library}`)
+    }
+  }
   const manifest = apk.readFile(root + 'manifest.json')
   if (!manifest) throw new Error('APK 缺少小记运行清单')
   const compiled = JSON.parse(manifest.toString('utf8'))
@@ -120,18 +125,29 @@ async function verifyNativeCapabilities(decodedDirectory, target) {
   }
   if (!reconfigurable) throw new Error('APK 缺少 Android 12+ 桌面小工具重新配置声明')
   if (!thirtyMinuteQuoteRefresh) throw new Error('APK 桌面小工具缺少 30 分钟句读刷新配置')
+  await verifyNativeClasses(decodedDirectory)
+  console.log('已验证 APK 包含 WGT 解压能力、桌面小工具、本地提醒、原生操作/存档管理及 ARM64/ARMv7 mGBA 核心。')
+}
+
+export async function verifyNativeClasses(decodedDirectory) {
   const dexDirectories = (await readdir(decodedDirectory, { withFileTypes: true }))
     .filter(entry => entry.isDirectory() && /^smali(?:_|$)/.test(entry.name))
     .map(entry => resolve(decodedDirectory, entry.name))
-  for (const name of ['NativeGbaView', 'GbaPlayerMenu', 'GbaSaveStore', 'GbaInput']) {
-    const path = `uts/sdk/modules/togetherNativeGba/${name}.smali`
-    let found = false
-    for (const directory of dexDirectories) {
-      try { await access(resolve(directory, path)); found = true; break } catch {}
+  // A DEX string may only reference a missing class. Require its definition
+  // in one of the decoded DEX files before shipping a WGT-capable APK.
+  const classes = [
+    'io/dcloud/uniapp/extapi/UniInstallWgtKt',
+    'io/dcloud/uniapp/extapi/UniFileSystemManagerKt',
+    'io/dcloud/uniapp/extapi/UniUasmKt',
+    'io/dcloud/uniapp/extapi/UniZstdDecompressKt',
+    'uts/sdk/modules/DCloudUniZstdDecompress/UniZstdDecompress',
+    ...['NativeGbaView', 'GbaPlayerMenu', 'GbaSaveStore', 'GbaInput'].map(name => 'uts/sdk/modules/togetherNativeGba/' + name),
+  ]
+  for (const path of classes) {
+    if (!dexDirectories.some(directory => existsSync(resolve(directory, path + '.smali')))) {
+      throw new Error(`APK 缺少原生实现类 ${path}`)
     }
-    if (!found) throw new Error(`APK 缺少原生游戏实现：${name}`)
   }
-  console.log('已验证 APK 包含桌面小工具、本地提醒、原生操作/存档管理及 ARM64/ARMv7 mGBA 核心。')
 }
 
 function extractCloudDownloadUrl(text) {
