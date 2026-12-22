@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { resolveObjectURL } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import ts from 'typescript'
@@ -109,18 +110,79 @@ for (const target of ['WEB', 'MP-WEIXIN', 'APP-ANDROID']) {
     assert.equal(api.guestItemCount(), 1)
   })
 
-  test(target + ' releases generated image previews on disposal', async () => {
+  test(target + ' loads generated images as authenticated files and releases stale or rejected downloads', async t => {
     const { load, storage, uni, files } = runtime(target)
     storage.set('session', 'active')
-    uni.request = ({ success }) => success({ statusCode: 200, data: { mime: 'image/jpeg', data: '/9j/2Q==' } })
+    const jpeg = Buffer.alloc(3 * 1024 * 1024 + 1)
+    jpeg.set([0xff, 0xd8, 0xff])
+    jpeg.set([0xff, 0xd9], jpeg.length - 2)
+    let switched = false, status = 200
+    function check(url, header) {
+      assert.equal(url, 'https://example.test/api/ai-chat/images/one%2Fid?format=jpeg')
+      assert.equal(header.Authorization, 'Bearer active')
+      if (switched) storage.set('session', 'other')
+    }
+    if (target === 'WEB') {
+      t.mock.method(globalThis, 'fetch', async (url, options) => {
+        check(url, options.headers)
+        assert.equal(options.cache, 'no-store')
+        assert.equal(options.redirect, 'error')
+        assert.ok(options.signal instanceof AbortSignal)
+        return new Response(status === 200 ? jpeg : '{}', { status, headers: { 'Content-Type': 'image/jpeg' } })
+      })
+    } else {
+      uni.downloadFile = ({ url, header, timeout, success }) => {
+        check(url, header)
+        assert.equal(timeout, 120000)
+        files.set('temp.jpg', jpeg)
+        success({ tempFilePath: 'temp.jpg', statusCode: status })
+      }
+    }
     const { loadGeneratedImage } = load('features/ai-chat/generated-image')
-    const image = await loadGeneratedImage('id', () => true)
-    if (target === 'WEB') assert.match(image.url, /^blob:/)
-    else assert.equal(files.get(image.url).toString('base64'), '/9j/2Q==')
+    const download = () => loadGeneratedImage('one/id', () => true)
+    const image = await download()
+    if (target === 'WEB') {
+      const blob = resolveObjectURL(image.url)
+      assert.equal(blob.type, 'image/jpeg')
+      assert.deepEqual(Buffer.from(await blob.arrayBuffer()), jpeg)
+    } else assert.equal(files.get(image.url), jpeg)
     image.release()
+    if (target === 'WEB') assert.equal(resolveObjectURL(image.url), undefined)
+    assert.equal(files.size, 0)
+    switched = true
+    assert.equal(await download(), undefined)
+    assert.equal(files.size, 0)
+    status = 401
+    storage.set('session', 'active')
+    await assert.rejects(download(), { status: 401 })
+    assert.equal(storage.get('session'), 'other')
+    switched = false
+    storage.set('session', 'active')
+    await assert.rejects(download(), { status: 401 })
+    assert.equal(storage.has('session'), false)
+    await assert.rejects(download(), { code: 'LOGIN_REQUIRED' })
     assert.equal(files.size, 0)
   })
 }
+
+test('image downloads share two slots and queued jobs stop after account changes', async () => {
+  const { load, storage, uni, files } = runtime('APP-ANDROID')
+  const { loadGeneratedImage } = load('features/ai-chat/generated-image')
+  const active = []
+  uni.downloadFile = ({ success }) => active.push(success)
+  storage.set('session', 'active')
+  const jobs = ['a', 'b', 'c'].map(id => loadGeneratedImage(id, () => true))
+  assert.equal(active.length, 2)
+  storage.set('session', 'other')
+  for (const [id, success] of active.entries()) {
+    const tempFilePath = id + '.jpg'
+    files.set(tempFilePath, Buffer.from('stale'))
+    success({ tempFilePath, statusCode: 200 })
+  }
+  assert.deepEqual(await Promise.all(jobs), [undefined, undefined, undefined])
+  assert.equal(active.length, 2)
+  assert.equal(files.size, 0)
+})
 
 for (const target of ['MP-WEIXIN', 'APP-ANDROID']) {
   test(target + ' releases temporary audio after MP3 recording and cancellation', async () => {

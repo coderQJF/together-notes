@@ -92,10 +92,25 @@ test('suspending the app still allows a final lookup before showing a resumable 
   t.mock.timers.enable({apis:['Date','setTimeout']})
   for (const state of ['pending','done']) {
     const result = waitForImage('task', () => true, async () => state === 'done' ? done : {state})
-    t.mock.timers.tick(206000)
+    t.mock.timers.tick(636000)
     if (state === 'done') assert.equal(await result, thread)
     else await assert.rejects(result, (e: any) => e.code === 'image_pending' && isTransientChatError(e))
   }
+})
+
+test('a 4K job can keep polling beyond the old 205 second deadline without resubmission', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout']})
+  let calls = 0
+  const result = waitForImage('slow', () => true, async (path, method) => {
+    assert.equal(method, 'GET')
+    assert.equal(path, '/ai-chat/jobs/slow')
+    return ++calls === 1 ? {state: 'pending'} : done
+  })
+  t.mock.timers.tick(620000)
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(1500)
+  assert.equal(await result, thread)
+  assert.equal(calls, 2)
 })
 
 test('account changes cancel both queued lookups and stale in-flight results', async t => {

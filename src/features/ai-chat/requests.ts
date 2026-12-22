@@ -65,7 +65,8 @@ export function isTransientChatError(reason: unknown): boolean {
 // Retry only the read-only job endpoint. Replaying /send could start a second generation.
 export async function waitForImage(jobId: string, current: () => boolean, read: typeof request): Promise<Thread | undefined> {
   const path = '/ai-chat/jobs/' + encodeURIComponent(jobId)
-  const deadline = Date.now() + 205_000
+  // The 4K drawing service can run for 620 seconds before reporting a timeout.
+  const deadline = Date.now() + 635_000
   let failures = 0
   while (current()) {
     await new Promise(resolve => setTimeout(resolve, 1500))

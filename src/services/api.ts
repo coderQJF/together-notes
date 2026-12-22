@@ -364,11 +364,22 @@ export async function attachFile(): Promise<Attachment> {
   return attachment
 }
 
-function remoteAttachment(file: Attachment) {
+function privateFile(path: string) {
   const session = String(uni.getStorageSync('session') || '')
   if (!session) throw new ApiError('请先登录账号', 401, 'LOGIN_REQUIRED')
-  const url = apiBase() + '/files/' + encodeURIComponent(file.id)
-  return { session, url, header: { Authorization: 'Bearer ' + session } }
+  return { session, url: apiBase() + path, header: { Authorization: 'Bearer ' + session } }
+}
+
+function remoteAttachment(file: Attachment) {
+  return privateFile('/files/' + encodeURIComponent(file.id))
+}
+
+export function remoteGeneratedImage(id: string) {
+  const { session, url, header } = privateFile('/ai-chat/images/' + encodeURIComponent(id) + '?format=jpeg')
+  return { url, header, checkStatus(status: number) {
+    if (status === 401) expireSession(session)
+    if (status !== 200) throw new ApiError('图片加载失败或无权访问', status, 'HTTP_' + status)
+  } }
 }
 
 export async function attachmentBase64(file: Attachment): Promise<string> {

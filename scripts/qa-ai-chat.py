@@ -29,6 +29,7 @@ class Chat:
         self.jobs = {}
         self.failures = []
         self.photo = None
+        self.generated = None
         self.offline_polls = 0
 
     def respond(self, route):
@@ -41,6 +42,11 @@ class Chat:
                     "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS"})
             if path.startswith("/api/"):
                 assert req.headers.get("authorization") == "Bearer " + SESSION
+                if path.startswith("/api/ai-chat/images/"):
+                    assert req.method == "GET" and urlsplit(req.url).query == "format=jpeg"
+                    assert path.split("/")[-1] in self.jobs and self.generated
+                    return route.fulfill(status=200, content_type="image/jpeg", body=self.generated,
+                                         headers={"Access-Control-Allow-Origin": ORIGIN, "Cache-Control": "private, no-store"})
                 status, data = self.api(path[5:], req.post_data_json if req.post_data else {})
                 return route.fulfill(status=status, json=data, headers={"Access-Control-Allow-Origin": ORIGIN})
             assert req.method == "GET" and req.url.startswith(ORIGIN + "/")
@@ -60,9 +66,6 @@ class Chat:
             return 200, {"threads": [self.thread]}
         if path == "ai-chat/threads/test-id":
             return 200, self.thread
-        if path.startswith("ai-chat/images/"):
-            assert path.split("/")[-1] in self.jobs
-            return 200, self.photo
         if path.startswith("ai-chat/jobs/"):
             job = self.jobs[path.split("/")[-1]]
             job["polls"] += 1
@@ -155,14 +158,19 @@ def check(browser, width):
         expect(page.locator(".choices")).to_be_visible()
         capture("settings")
         control("关闭").click()
-        data = page.evaluate("""() => {
+        data, generated = page.evaluate("""() => {
             const canvas = document.createElement('canvas')
             const c = canvas.getContext('2d')
             c.fillStyle = '#ffe3ad'; c.fillRect(0,0,300,100)
             c.fillStyle = '#e97454'; c.beginPath(); c.arc(200,75,32,0,7); c.fill()
             c.fillStyle = '#688a9a'; c.fillRect(0,100,300,50)
-            return canvas.toDataURL('image/png').split(',')[1]
+            const output = document.createElement('canvas')
+            output.width = 3840
+            output.height = 2160
+            output.getContext('2d').drawImage(canvas, 0, 0, output.width, output.height)
+            return [canvas.toDataURL('image/png').split(',')[1], output.toDataURL('image/jpeg').split(',')[1]]
         }""")
+        chat.generated = base64.b64decode(generated)
 
         def choose_photo():
             control("添加图片").click()
@@ -182,7 +190,7 @@ def check(browser, width):
         assert len(chat.posts) == 2 and chat.posts[-1]["image"] == chat.posts[-2]["image"]
         with page.expect_download() as download:
             images.last.get_by_text("下载图片").first.click()
-        assert download.value.path().read_bytes() == base64.b64decode(chat.photo["data"])
+        assert download.value.path().read_bytes() == chat.generated
         send("换成水彩风格")
         rendered(2)
         assert chat.posts[-1]["referenceId"] == chat.posts[-2]["requestId"] and not chat.posts[-1].get("image")

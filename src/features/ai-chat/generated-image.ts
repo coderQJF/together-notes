@@ -1,26 +1,45 @@
-import { request } from '@/services/api'
+import { remoteGeneratedImage } from '@/services/api'
 
 export type LocalImage = { url: string; release(): void }
 
 // #ifndef WEB
-import { imageCacheDirectory, removeTemporaryMedia, writeBase64 } from '@/services/local-images'
+import { removeTemporaryMedia } from '@/services/local-images'
 // #endif
 
-async function localImage(data: string): Promise<LocalImage> {
+const DOWNLOAD_TIMEOUT = 120_000
+
+// Keep full-resolution files out of JS strings, including while saving to the album.
+async function downloadImage(id: string): Promise<LocalImage> {
+  const { url, header, checkStatus } = remoteGeneratedImage(id)
   // #ifdef WEB
-  const url = URL.createObjectURL(new Blob([uni.base64ToArrayBuffer(data)], { type: 'image/jpeg' }))
-  return { url, release: () => URL.revokeObjectURL(url) }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT)
+  try {
+    const response = await fetch(url, {
+      headers: header, cache: 'no-store', redirect: 'error', signal: controller.signal,
+    })
+    checkStatus(response.status)
+    const blob = await response.blob()
+    if (blob.type !== 'image/jpeg' || !blob.size) throw new Error('图片格式无效')
+    const preview = URL.createObjectURL(blob)
+    return { url: preview, release: () => URL.revokeObjectURL(preview) }
+  } finally {
+    clearTimeout(timer)
+  }
   // #endif
   // #ifndef WEB
-  const name = `notes-ai-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`
-  const path = imageCacheDirectory() + '/' + name
-  const release = () => removeTemporaryMedia(path)
+  const result = await new Promise<UniApp.DownloadSuccessData>((resolve, reject) => uni.downloadFile({
+    url, header, timeout: DOWNLOAD_TIMEOUT, success: resolve,
+    fail: () => reject(new Error('图片下载失败，请检查网络和可用空间')),
+  }))
+  const release = () => removeTemporaryMedia(result.tempFilePath)
   try {
-    await writeBase64(path, data)
-    return { url: path, release }
-  } catch {
+    checkStatus(result.statusCode)
+    if (!result.tempFilePath) throw new Error('无法缓存图片，请检查可用空间')
+    return { url: result.tempFilePath, release }
+  } catch (error) {
     release()
-    throw new Error('无法缓存图片，请检查可用空间')
+    throw error
   }
   // #endif
 }
@@ -28,7 +47,7 @@ async function localImage(data: string): Promise<LocalImage> {
 let running = 0
 const waiting: (() => void)[] = []
 
-// All generated images share two slots. Never put the base64 in reactive state.
+// All generated images share two download slots.
 export async function loadGeneratedImage(imageId: string, current: () => boolean) {
   const session = uni.getStorageSync('session')
   const active = () => current() && session === uni.getStorageSync('session')
@@ -36,10 +55,7 @@ export async function loadGeneratedImage(imageId: string, current: () => boolean
   else running++
   try {
     if (!active()) return
-    const image = await request<{data: string; mime: string}>('/ai-chat/images/' + encodeURIComponent(imageId))
-    if (!active()) return
-    if (image.mime !== 'image/jpeg' || !image.data?.startsWith('/9j/')) throw new Error('图片格式无效')
-    const file = await localImage(image.data)
+    const file = await downloadImage(imageId)
     if (active()) return file
     file.release()
   } finally {
