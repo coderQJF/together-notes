@@ -1,17 +1,20 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import http from 'node:http';
 
 const BRIDGE = 'http://127.0.0.1:8000/api/integrations/together-notes/ai/';
 const DEFAULT_MODEL = 'gpt-5.4-mini';
 const MODEL = /^gpt-[a-z0-9][a-z0-9.-]{0,78}$/;
 const NON_CHAT = /(?:^|-)(?:image|audio|realtime|transcribe|tts|search|embedding|moderation|codex)(?:-|$)/;
 const MIB = 1024 * 1024;
+const MAX_PHOTO_BYTES = 1.25 * MIB;
+const MAX_GENERATED_BYTES = 100 * MIB;
 const MAX_THREADS = 50;
 const MAX_MESSAGES = 100;
 const MAX_GENERATED_IMAGES = 50;
 const MAX_JOBS = 512;
 const MAX_PENDING_JOBS = 16;
 const JOB_TTL = 15 * 60_000;
-const DRAW_TIMEOUT = 190_000;
+const DRAW_TIMEOUT = 620_000;
 
 export class AiChatError extends Error {
   constructor(status, message, code = 'HTTP_' + status) {
@@ -100,11 +103,69 @@ function mediaBytes(data, limit) {
   return bytes;
 }
 
-function validateImage(image, limit = 1.25 * MIB) {
+function isJpeg(bytes) {
+  return bytes.length >= 12 && bytes.readUIntBE(0, 3) === 0xffd8ff && bytes.readUInt16BE(bytes.length - 2) === 0xffd9;
+}
+
+function jpegJson(bytes) {
+  return { data: bytes.toString('base64'), mime: 'image/jpeg' };
+}
+
+// Node fetch has its own five-minute header timeout. For long draws use
+// the same deadline as the persisted job and one fixed, local POST only.
+function postDrawing({ headers, signal, body }) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(BRIDGE + 'draw', { method: 'POST', headers, signal, agent: false }, response => {
+      const status = response.statusCode;
+      resolve({ status, ok: status >= 200 && status < 300, headers: new Headers(response.headers), body: response });
+    });
+    request.on('error', reject);
+    request.end(body);
+  });
+}
+
+// Stock normally sends a Content-Length and the original JPEG. Reject large
+// declared sizes before allocating, and check actual bytes even for streams.
+async function drawingResponse(response) {
+  const binary = response.ok && /^image\/jpeg(?:;|$)/i.test(response.headers.get('content-type') || '');
+  // Older bridges return a base64 string inside a small JSON envelope.
+  const limit = !response.ok ? 16 * 1024 : binary ? MAX_GENERATED_BYTES : Math.ceil(MAX_GENERATED_BYTES / 3) * 4 + 1024;
+  const length = response.headers.get('content-length');
+  const size = length === null ? null : Number(length);
+  const reject = () => bridgeFailure('provider_error', '生成图片过大或数据不完整，未自动重试');
+  if (size !== null && (!Number.isSafeInteger(size) || size < 0 || size > limit)) {
+    if (response.body?.destroy) response.body.destroy();
+    else await response.body?.cancel().catch(() => {});
+    reject();
+  }
+  if (!response.body) return null;
+  const buffer = size === null ? null : Buffer.allocUnsafe(size);
+  const chunks = [];
+  let count = 0;
+  for await (const chunk of response.body) {
+    if (count + chunk.length > (size ?? limit)) reject();
+    if (buffer) buffer.set(chunk, count);
+    else chunks.push(chunk);
+    count += chunk.length;
+  }
+  if (size !== null && count !== size) reject();
+  const bytes = buffer ?? Buffer.concat(chunks, count);
+  if (binary) return bytes;
+  try {
+    const data = JSON.parse(bytes.toString());
+    if (!response.ok) return data;
+    if (data?.mime === 'image/jpeg') return validateImage(data, MAX_GENERATED_BYTES);
+  } catch {
+    // A malformed response may already have been billed. Never replay the draw.
+  }
+  return null;
+}
+
+function validateImage(image, limit = MAX_PHOTO_BYTES) {
   fields(image, ['data', 'mime']);
   const b = mediaBytes(image.data, limit);
   const valid = (
-    (image.mime === 'image/jpeg' && b.readUIntBE(0, 3) === 0xffd8ff && b.readUInt16BE(b.length - 2) === 0xffd9) ||
+    (image.mime === 'image/jpeg' && isJpeg(b)) ||
     (image.mime === 'image/png' && b.length >= 45 && b.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
       b.toString('latin1', 12, 16) === 'IHDR' && b.subarray(-8, -4).toString() === 'IEND') ||
     (image.mime === 'image/webp' && b.toString('latin1', 0, 4) === 'RIFF' && b.readUInt32LE(4) + 8 === b.length &&
@@ -142,6 +203,24 @@ function context(history, text) {
   return messages;
 }
 
+// SQLite cannot alter a CHECK in place. Rebuild just the original 2 MiB
+// schema and keep the old rows, constraints and index intact on any failure.
+function ensureImageTable(db, transaction) {
+  transaction(() => {
+    const table = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_chat_images'").get();
+    const migrate = /\bBETWEEN\s+12\s+AND\s+2097152\b/i.test(table?.sql);
+    if (migrate) db.exec('ALTER TABLE ai_chat_images RENAME TO ai_chat_images_legacy');
+    db.exec('CREATE TABLE IF NOT EXISTS ai_chat_images(' +
+      'id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES ai_chat_threads(id) ON DELETE CASCADE,' +
+      'jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 12 AND ' + MAX_GENERATED_BYTES + '))');
+    if (migrate) {
+      db.exec('INSERT INTO ai_chat_images(id,thread_id,jpeg) SELECT id,thread_id,jpeg FROM ai_chat_images_legacy;' +
+        'DROP TABLE ai_chat_images_legacy;');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ai_chat_images_thread ON ai_chat_images(thread_id)');
+  });
+}
+
 export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS ai_chat_settings(' +
@@ -150,15 +229,12 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
       'id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,' +
       'title TEXT NOT NULL,updated_at INTEGER NOT NULL,messages TEXT NOT NULL);' +
     'CREATE INDEX IF NOT EXISTS idx_ai_chat_threads_owner ON ai_chat_threads(owner,updated_at DESC);' +
-    'CREATE TABLE IF NOT EXISTS ai_chat_images(' +
-      'id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES ai_chat_threads(id) ON DELETE CASCADE,' +
-      'jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 12 AND 2097152));' +
-    'CREATE INDEX IF NOT EXISTS idx_ai_chat_images_thread ON ai_chat_images(thread_id);' +
     'CREATE TABLE IF NOT EXISTS ai_chat_jobs(' +
       'id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,' +
       'request_hash TEXT,input_hash TEXT,thread_id TEXT,error TEXT,deadline INTEGER NOT NULL,' +
       'expires_at INTEGER NOT NULL,UNIQUE(owner,request_hash));'
   );
+  ensureImageTable(db, transaction);
   const active = new Set();
   const usage = new Map();
   const settings = owner => db.prepare('SELECT model,secret FROM ai_chat_settings WHERE owner=?').get(owner)
@@ -177,14 +253,15 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     if (n >= MAX_GENERATED_IMAGES) fail(409, '最多保留 50 张生成图片，请先删除含有旧图片的对话');
   }
 
-  function generatedImage(owner, id, threadId) {
-    const row = db.prepare('SELECT i.jpeg,i.thread_id FROM ai_chat_images i JOIN ai_chat_threads t ON t.id=i.thread_id ' +
-      'WHERE i.id=? AND t.owner=?').get(id, owner);
-    if (!row || (threadId && row.thread_id !== threadId)) fail(404, '图片不存在或已删除');
-    if (threadId && row.jpeg.length > 1.25 * MIB) {
-      fail(413, '这张生成图片超过 1.25 MiB，请另选照片或压缩后重新上传', 'reference_too_large');
-    }
-    return { data: Buffer.from(row.jpeg).toString('base64'), mime: 'image/jpeg' };
+  function generatedImage(owner, id, threadId = null) {
+    const row = db.prepare('SELECT CASE WHEN length(i.jpeg)<=? THEN i.jpeg END AS jpeg ' +
+      'FROM ai_chat_images i JOIN ai_chat_threads t ON t.id=i.thread_id ' +
+      'WHERE i.id=? AND t.owner=? AND (? IS NULL OR i.thread_id=?)').get(MAX_GENERATED_BYTES, id, owner, threadId, threadId);
+    if (!row) fail(404, '图片不存在或已删除');
+    if (row.jpeg === null) fail(413, '生成图片超过 100 MiB，请另选照片', 'reference_too_large');
+    const bytes = Buffer.from(row.jpeg.buffer, row.jpeg.byteOffset, row.jpeg.byteLength);
+    if (!isJpeg(bytes)) fail(422, '生成图片已损坏，请另选照片', 'invalid_image');
+    return bytes;
   }
 
   function limit(owner) {
@@ -201,16 +278,21 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
   async function bridge(user, action, payload, key) {
     if (!integrationToken) fail(503, '网站中转尚未配置');
     const signal = AbortSignal.timeout(action === 'status' ? 3500 : action === 'draw' ? DRAW_TIMEOUT : 55_000);
+    const headers = { Authorization: 'Bearer ' + integrationToken, 'Content-Type': 'application/json' };
+    if (action === 'draw') {
+      headers.Accept = 'image/jpeg';
+      if (payload.reference) headers['X-Notes-Reference'] = 'stored-jpeg';
+    }
     let response, data;
     try {
-      response = await fetchImpl(BRIDGE + action, {
-        method: 'POST', redirect: 'error',
-        headers: { Authorization: 'Bearer ' + integrationToken, 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({ user_id: user.id, nickname: user.nickname, key, ...payload }),
-      });
-      data = response.ok ? await response.json() : await response.json().catch(() => null);
+      const body = JSON.stringify({ user_id: user.id, nickname: user.nickname, key, ...payload });
+      response = action === 'draw' && fetchImpl === globalThis.fetch
+        ? await postDrawing({ headers, signal, body })
+        : await fetchImpl(BRIDGE + action, { method: 'POST', redirect: 'error', headers, signal, body });
+      if (action === 'draw') data = await drawingResponse(response);
+      else data = response.ok ? await response.json() : await response.json().catch(() => null);
     } catch (error) {
+      if (error instanceof AiChatError) throw error;
       bridgeFailure(signal.aborted || error?.name === 'TimeoutError' ? 'provider_slow' : 'network_error');
     }
     const sensitive = value => value.includes(integrationToken) || (key && value.includes(key));
@@ -242,16 +324,10 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     }
     if (action === 'status') return data;
     if (action === 'draw') {
-      let jpeg;
-      try {
-        if (data?.mime === 'image/jpeg') jpeg = validateImage(data, 2 * MIB);
-      } catch {
-        // A malformed provider result may already have been billed. Never retry it.
-      }
-      if (!jpeg || jpeg.includes(key) || jpeg.includes(integrationToken)) {
+      if (!data || !isJpeg(data) || sensitive(data)) {
         fail(502, '未收到有效的生成图片，未自动重试', 'provider_error');
       }
-      return jpeg;
+      return data;
     }
     if (typeof data?.text !== 'string' || !data.text.trim() || data.text.length > 32_000 || sensitive(data.text)) {
       fail(502, '模型未返回有效文字');
@@ -408,7 +484,13 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     const reply = { role: 'assistant' };
     let jpeg;
     if (draw) {
-      jpeg = await bridge(user, 'draw', { prompt: text, image }, key);
+      const payload = { prompt: text, image };
+      if (referenceId) {
+        payload.image = jpegJson(image);
+        // Only a verified, same-thread image can request relay-side resizing.
+        if (image.length > MAX_PHOTO_BYTES) payload.reference = true;
+      }
+      jpeg = await bridge(user, 'draw', payload, key);
       reply.text = '图片已生成。';
       reply.generatedImage = randomUUID();
     } else {
@@ -449,7 +531,7 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     return { id, title, updatedAt, messages: history };
   }
 
-  async function route(user, method, path, body) {
+  async function route(user, method, path, body, format) {
     const owner = user.id;
     if (path === '/settings' && method === 'GET') return configuration(user);
     if (path === '/settings' && method === 'PUT') {
@@ -468,7 +550,10 @@ export function createAiChat({ db, integrationToken, fetchImpl, transaction }) {
     const job = path.match(/^\/jobs\/([^/]+)$/);
     if (job && method === 'GET') return pollJob(owner, job[1]);
     const image = path.match(/^\/images\/([^/]+)$/);
-    if (image && method === 'GET') return generatedImage(owner, image[1]);
+    if (image && method === 'GET') {
+      const jpeg = generatedImage(owner, image[1]);
+      return format === 'jpeg' ? jpeg : jpegJson(jpeg);
+    }
     const thread = path.match(/^\/threads\/([^/]+)$/);
     if (thread && method === 'GET') return load(owner, thread[1]);
     if (thread && method === 'DELETE') {

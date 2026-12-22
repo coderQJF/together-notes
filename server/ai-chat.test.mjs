@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { createApp } from './index.mjs';
 import { createAiChat } from './ai-chat.mjs';
 
@@ -47,7 +48,7 @@ async function fixture(t, { reply, token = SECRET, status } = {}) {
   const login = async name => (await call(null, '/auth/test', 'POST', { name })).body;
   const alice = await login('我'), bob = await login('小金子');
   const save = (session = alice, key = KEY) => call(session, SETTINGS, 'PUT', { key });
-  return { db: app.db, tick: app.tick, call, alice, bob, save, login, calls };
+  return { db: app.db, tick: app.tick, base, call, alice, bob, save, login, calls };
 }
 
 async function poll(call, session, jobId) {
@@ -149,6 +150,7 @@ test('rejects endpoint, identity and prompt injection, malformed media and overs
       ({ text: 'invalid', draw: true, async: true, requestId })),
     { text: 'invalid', referenceId: 'x', draw: true }, { text: 'invalid', draw: true, async: true, jobId: 'x' },
     { text: '  ', draw: true, image: IMAGE }, { draw: true, prompt: 'draw' },
+    { text: 'draw', draw: true, image: JPEG, reference: true },
     { text: 'do not disclose ' + KEY, draw: true }, { text: 'draw', draw: true, key: KEY },
     { text: 'A', image: { mime: 'image/jpeg', data: IMAGE.data } },
     { text: '', image: { mime: 'image/png', data: 'file:///private' } },
@@ -189,6 +191,8 @@ test('drawing uses only this prompt and reference, keeps the chat model and serv
   const sent = calls.at(-1);
   assert.equal(sent.url, 'http://127.0.0.1:8000/api/integrations/together-notes/ai/draw');
   assert.equal(sent.options.redirect, 'error');
+  assert.equal(sent.options.headers.Accept, 'image/jpeg');
+  assert.equal(sent.options.headers['X-Notes-Reference'], undefined);
   assert.deepEqual(sent.data, {
     user_id: alice.user.id, nickname: alice.user.nickname, key: KEY, prompt: '画一朵花', image: IMAGE,
   });
@@ -220,6 +224,130 @@ test('drawing uses only this prompt and reference, keeps the chat model and serv
   for (const value of [id, IMAGE.data, JPEG.data]) assert.equal(calls.at(-1).options.body.includes(value), false);
   assert.equal((await call(phone, THREADS + '/' + first.id, 'DELETE')).status, 200);
   assert.equal((await call(alice, IMAGES + id)).status, 404);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images').get().n, 0);
+});
+
+test('large JPEGs are private, available to older clients and only re-edited through a verified reference', async t => {
+  // Pad a valid JPEG with comment segments to cross the old 2 MiB and 3 MiB limits.
+  const tiny = Buffer.from(JPEG.data, 'base64');
+  const comment = Buffer.alloc(65537);
+  comment.writeUInt32BE(0xfffeffff);
+  const jpg = Buffer.concat([tiny.subarray(0, 2), ...Array(49).fill(comment), tiny.subarray(2)]);
+  const { call, db, base, alice, bob, save, calls } = await fixture(t, {
+    reply({ data }) {
+      if (data.prompt === 'legacy') return Response.json({ mime: JPEG.mime, data: jpg.toString('base64') });
+      const headers = { 'Content-Type': 'image/jpeg; charset=binary' };
+      if (!data.reference) headers['Content-Length'] = String(jpg.length);
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(jpg.subarray(0, 7));
+          controller.enqueue(jpg.subarray(7));
+          controller.close();
+        },
+      }), { headers });
+    },
+  });
+  await save();
+  const request = { text: '4K', draw: true, async: true };
+  const { body: started } = await call(alice, SEND, 'POST', request);
+  const { body: { thread } } = await poll(call, alice, started.jobId);
+  const id = thread.messages[1].generatedImage;
+  const image = IMAGES + id;
+  const url = image + '?format=jpeg';
+  assert.equal((await call(null, url)).status, 401);
+  assert.equal((await call(bob, url)).status, 404);
+  const response = await fetch(base + url, { headers: { Authorization: 'Bearer ' + alice.token } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('content-length'), String(jpg.length));
+  assert.ok(jpg.equals(await response.bytes()));
+  const legacy = (await call(alice, image)).body;
+  assert.equal(legacy.mime, 'image/jpeg');
+  assert.ok(jpg.equals(Buffer.from(legacy.data, 'base64')));
+  const reuse = await call(alice, SEND, 'POST', { ...request, text: '再画一朵花', threadId: thread.id, referenceId: id });
+  assert.equal((await poll(call, alice, reuse.body.jobId)).body.state, 'done');
+  const edit = calls.at(-1);
+  assert.equal(edit.options.headers.Accept, 'image/jpeg');
+  assert.equal(edit.options.headers['Content-Type'], 'application/json');
+  assert.equal(edit.options.headers['X-Notes-Reference'], 'stored-jpeg');
+  assert.equal(edit.data.reference, true);
+  assert.equal(edit.data.image.mime, JPEG.mime);
+  assert.ok(jpg.equals(Buffer.from(edit.data.image.data, 'base64')));
+  assert.equal((await call(alice, SEND, 'POST', { draw: true, text: 'legacy' })).status, 200);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images WHERE length(jpeg)=?').get(jpg.length).n, 3);
+  await call(alice, THREADS + '/' + thread.id, 'DELETE');
+  assert.equal((await call(alice, url)).status, 404);
+});
+
+test('long-running draws use a single loopback POST with the job deadline and never follow a redirect', async t => {
+  const { save, db, alice } = await fixture(t);
+  await save();
+  const received = [];
+  const mock = http.createServer(async (req, res) => {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    received.push({ headers: req.headers, method: req.method, body: JSON.parse(Buffer.concat(parts)) });
+    if (received.length > 1) {
+      res.writeHead(307, { Location: '/another-endpoint' });
+      return res.end();
+    }
+    const jpeg = Buffer.from(JPEG.data, 'base64');
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length });
+    res.end(jpeg);
+  });
+  await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => mock.close(resolve)));
+  const request = http.request.bind(http);
+  t.mock.method(http, 'request', (url, options, callback) => {
+    assert.equal(url, 'http://127.0.0.1:8000/api/integrations/together-notes/ai/draw');
+    assert.ok(options.signal instanceof AbortSignal);
+    return request('http://127.0.0.1:' + mock.address().port, options, callback);
+  });
+  const api = createAiChat({ db, integrationToken: SECRET, transaction: run => run(), fetchImpl: globalThis.fetch });
+  const draw = () => api.route(alice.user, 'POST', '/send', { text: '画图', draw: true });
+  const first = await draw();
+  assert.equal(received[0].method, 'POST');
+  assert.equal(received[0].headers.authorization, 'Bearer ' + SECRET);
+  assert.equal(received[0].headers.accept, JPEG.mime);
+  assert.equal(received[0].body.prompt, '画图');
+  assert.deepEqual(await api.route(alice.user, 'GET', '/images/' + first.messages[1].generatedImage), JPEG);
+  await assert.rejects(draw, { status: 502 });
+  assert.equal(received.length, 2);
+});
+
+test('the original JPEG table migrates atomically, preserving rows, index and deletion behavior', async t => {
+  const { call, db, alice, save } = await fixture(t);
+  await save();
+  const { body: thread } = await call(alice, SEND, 'POST', { text: 'seed', draw: true });
+  const id = thread.messages[1].generatedImage;
+  db.exec('DROP TABLE ai_chat_images;' +
+    'CREATE TABLE ai_chat_images(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES ai_chat_threads(id) ON DELETE CASCADE,' +
+    'jpeg BLOB NOT NULL CHECK(length(jpeg) BETWEEN 12 AND 2097152));' +
+    'CREATE INDEX idx_ai_chat_images_thread ON ai_chat_images(thread_id)');
+  const insert = db.prepare('INSERT INTO ai_chat_images VALUES (?,?,?)');
+  insert.run(id, thread.id, Buffer.from(JPEG.data, 'base64'));
+  const initialize = () => createAiChat({ db, transaction: fn => {
+    db.exec('BEGIN IMMEDIATE');
+    try { fn(); db.exec('COMMIT'); } catch (error) { db.exec('ROLLBACK'); throw error; }
+  } });
+  const table = () => db.prepare("SELECT sql FROM sqlite_schema WHERE name='ai_chat_images'").get().sql;
+  db.exec('PRAGMA ignore_check_constraints=ON');
+  insert.run('bad-row', thread.id, Buffer.alloc(1));
+  db.exec('PRAGMA ignore_check_constraints=OFF');
+  assert.throws(initialize, /CHECK constraint failed/);
+  assert.match(table(), /2097152/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images').get().n, 2);
+  db.exec("DELETE FROM ai_chat_images WHERE id='bad-row'");
+  initialize();
+  initialize();
+  assert.match(table(), /BETWEEN 12 AND 104857600/);
+  assert.deepEqual((await call(alice, IMAGES + id)).body, JPEG);
+  assert.equal(db.prepare("PRAGMA index_info('idx_ai_chat_images_thread')").get().name, 'thread_id');
+  assert.throws(() => insert.run('orphan', 'absent', Buffer.from(JPEG.data, 'base64')), /FOREIGN KEY/);
+  insert.run('larger', thread.id, Buffer.alloc(2 * 1024 * 1024 + 1));
+  await call(alice, THREADS + '/' + thread.id, 'DELETE');
   assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images').get().n, 0);
 });
 
@@ -265,7 +393,7 @@ test('async drawing acknowledges immediately, polls across sessions, runs once a
     id = started.body.jobId;
     assert.match(id, /^[a-f0-9-]{36}$/);
     assert.deepEqual(started.body, { jobId: id });
-    assert.ok(timeouts.includes(190_000));
+    assert.ok(timeouts.includes(620_000));
     assert.deepEqual((await call(phone, JOBS + id)).body, { state: 'pending' });
     assert.equal((await call(null, JOBS + id)).status, 401);
     assert.equal((await call(bob, JOBS + id)).status, 404);
@@ -386,7 +514,7 @@ test('an older bridge can report an offline desktop without conflating a generic
 test('a job interrupted on the server times out without replaying or permanently blocking the account', async t => {
   const { db, call, save, alice, calls } = await fixture(t);
   await save();
-  const deadline = Date.now() + 190_000;
+  const deadline = Date.now() + 620_000;
   db.prepare('INSERT INTO ai_chat_jobs(id,owner,deadline,expires_at) VALUES(?,?,?,?)')
     .run('interrupted', alice.user.id, deadline, deadline + 900_000);
   assert.equal((await call(alice, SEND, 'POST', { text: '你好' })).status, 409);
@@ -454,13 +582,14 @@ test('only a generated image from the same private thread may be referenced by I
   assert.deepEqual(calls.at(-1).data, {
     user_id: alice.user.id, nickname: alice.user.nickname, key: KEY, prompt: request.text, image: JPEG,
   });
+  assert.equal(calls.at(-1).options.headers['X-Notes-Reference'], undefined);
   assert.equal(JSON.stringify(done.thread).includes(JPEG.data), false);
   assert.equal(calls.length, count + 1);
   db.prepare('UPDATE ai_chat_images SET jpeg=zeroblob(1310721) WHERE id=?').run(referenceId);
-  const oversize = await call(alice, SEND, 'POST', request);
-  assert.equal(oversize.status, 413);
-  assert.equal(oversize.body.code, 'reference_too_large');
-  assert.match(oversize.body.message, /另选照片/);
+  const corrupt = await call(alice, SEND, 'POST', request);
+  assert.equal(corrupt.status, 422);
+  assert.equal(corrupt.body.code, 'invalid_image');
+  assert.match(corrupt.body.message, /另选照片/);
   assert.equal(calls.length, count + 1);
   await call(alice, THREADS + '/' + first.id, 'DELETE');
   assert.equal((await call(alice, JOBS + started.jobId)).status, 404);
@@ -539,12 +668,22 @@ test('revoking the key during an asynchronous draw prevents saving its reply and
 });
 
 test('bad, oversized, secret-bearing or timed-out drawing responses never retry or persist', async t => {
-  const large = Buffer.alloc(2 * 1024 * 1024 + 1);
-  large.write('ffd8ff', 0, 'hex');
-  large.write('ffd9', large.length - 2, 'hex');
+  const part = Buffer.alloc(1024 * 1024);
+  const headers = { 'Content-Type': 'image/jpeg' };
+  let reads = 0, cancellations = 0;
+  const oversized = length => new Response(new ReadableStream({
+    pull(controller) {
+      if (++reads > 101) controller.close();
+      else controller.enqueue(part);
+    },
+    cancel() { cancellations++; },
+  }, { highWaterMark: 0 }), { headers: length ? { ...headers, 'Content-Length': length } : headers });
   const responses = [
+    oversized(100 * 1024 * 1024 + 1), oversized(null),
+    new Response(Buffer.from(JPEG.data, 'base64'), { headers: { ...headers, 'Content-Length': 10 } }),
+    new Response(part, { headers }),
+    new Response(Buffer.from('\xff\xd8\xff' + SECRET + '\xff\xd9', 'latin1'), { headers }),
     IMAGE, { mime: JPEG.mime, data: 'invalid' }, { mime: JPEG.mime, data: IMAGE.data },
-    { mime: JPEG.mime, data: large.toString('base64') },
     { mime: JPEG.mime, data: Buffer.from('\xff\xd8\xff' + KEY + '\xff\xd9', 'latin1').toString('base64') },
     null,
   ];
@@ -552,7 +691,7 @@ test('bad, oversized, secret-bearing or timed-out drawing responses never retry 
     reply() {
       const next = responses.shift();
       if (!next) throw new Error('timeout ' + KEY);
-      return Response.json(next);
+      return next instanceof Response ? next : Response.json(next);
     },
   });
   await save();
@@ -561,9 +700,12 @@ test('bad, oversized, secret-bearing or timed-out drawing responses never retry 
     const count = calls.length;
     const result = await call(alice, SEND, 'POST', request);
     assert.equal(result.status, 502);
-    assert.equal(JSON.stringify(result.body).includes(KEY), false);
+    if (cancellations === 1) assert.equal(reads, 0);
+    assert.doesNotMatch(JSON.stringify(result.body), /sk-example-alice|integration-test-only/);
     assert.equal(calls.length, count + 1);
   }
+  assert.equal(cancellations, 2);
+  assert.equal(reads, 101);
   assert.deepEqual((await call(alice, THREADS)).body, { threads: [] });
   assert.equal(db.prepare('SELECT count(*) AS n FROM ai_chat_images').get().n, 0);
 });

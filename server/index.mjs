@@ -199,7 +199,12 @@ if(path==='/operations/novels'&&req.method==='POST'){const title=String(b.title|
   }
   const token=(req.headers.authorization||'').replace(/^Bearer /,'');const ses=one('SELECT * FROM sessions WHERE token=? AND expires>?',hash(token),Date.now());if(!ses)fail(401,'请先登录');const user=one('SELECT * FROM users WHERE id=?',ses.user);
   if(path==='/me'&&req.method==='GET')return send(200,publicUser(user));
-  if(path.startsWith('/ai-chat/'))return send(200,await aiChat.route(user,req.method,path.slice('/ai-chat'.length),b));
+  if(path.startsWith('/ai-chat/')){
+   const result=await aiChat.route(user,req.method,path.slice('/ai-chat'.length),b,url.searchParams.get('format'));
+   if(!Buffer.isBuffer(result))return send(200,result);
+   res.writeHead(200,{'Content-Type':'image/jpeg','Content-Length':result.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','X-Request-Id':requestId});
+   return res.end(result);
+  }
   if(path==='/water/entries'&&req.method==='GET')return send(200,waterLog.list(user.id));
   if(path.startsWith('/water/entries/')&&['PUT','DELETE'].includes(req.method)){
    const id=path.slice('/water/entries/'.length);if(!/^[a-zA-Z0-9_-]{1,100}$/.test(id))fail(400,'饮水记录编号无效');
