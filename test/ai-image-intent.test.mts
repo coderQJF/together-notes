@@ -16,15 +16,35 @@ test('reports of failed generations and capability questions do not trigger anot
 })
 
 test('short photo edits need an active photo, while a fresh portrait needs none', () => {
-  for (const text of ['把狗狗变成戴斗笠的侠客', '给它加个斗笠', '把它变成小熊猫']) {
+  for (const text of [
+    '把狗狗变成戴斗笠的侠客', '给它加个斗笠', '把它变成小熊猫',
+    '帮我转卡通图片', '请你帮我做卡通图片', '画成卡通图片', '做成萌萌的治愈系卡通插画',
+  ]) {
     assert.equal(imageIntent(text), false, text)
     assert.equal(imageIntent(text, history), true, text)
     assert.equal(imageIntent(text, attached), true, text)
     assert.equal(reuseImageIntent(text), true, text)
+    assert.equal(needsPhotoIntent(text), false, text)
   }
   assert.equal(needsPhotoIntent('在原图上加一顶帽子'), true)
   assert.equal(imageIntent('帮我出一张图'), true)
   assert.equal(imageIntent('帮我生成一张白底证件照'), true)
+})
+
+test('cartoon capability questions and failure reports never start a job or attach history', () => {
+  for (const text of [
+    '你能生成卡通图片吗？', '可以生成卡通图片吗？', '支持生成卡通图片吗？', '你能不能生成卡通图片',
+    '你可以把照片变成卡通图片吗？', '这张照片能生成卡通图吗？', '请问生成卡通图吗？',
+    '没有生成卡通图', '不能生成卡通图片', '目前无法直接将照片生成卡通图片', '你没给我生成卡通图',
+    '生成卡通图失败了', '生成卡通图报错', '生成的卡通图保存不了', '生成卡通图了吗',
+    '不要再给我生成卡通图', '不要把这张图转换成卡通图片', '推荐适合这张照片的卡通画风',
+  ]) {
+    for (const ctx of [{}, attached, history, { ...attached, ...history }]) {
+      assert.equal(imageIntent(text, ctx), false, text)
+    }
+    assert.equal(reuseImageIntent(text), false, text)
+    assert.equal(needsPhotoIntent(text), false, text)
+  }
 })
 
 test('explicit drawing commands work without a mode switch', () => {
@@ -61,11 +81,17 @@ test('questions, negation, requests for prompts and non-image outputs stay in ch
 })
 
 test('a bare style is meaningful on a fresh upload only', () => {
-  for (const text of ['动漫风', '日系漫画风格', 'Q版', '卡通风吧', '水彩', 'anime style', 'Watercolor please!']) {
+  for (const text of [
+    '动漫风', '日系漫画风格', 'Q版', '卡通风吧', '水彩', 'anime style', 'Watercolor please!',
+    '卡通图', '动漫图', '卡通动漫图', '萌萌的卡通图片', '萌萌的治愈系卡通插画', '卡通图片，萌萌的',
+    '日系Q版手绘风', '萌萌哒的卡通图', '可爱的卡通插画',
+  ]) {
     assert.equal(imageIntent(text, attached), true, text)
+    assert.equal(imageIntent(text, { ...attached, ...history }), true, text)
     assert.equal(imageIntent(text), false, text)
     assert.equal(imageIntent(text, history), false, text)
     assert.equal(reuseImageIntent(text), false, text)
+    assert.equal(needsPhotoIntent(text), false, text)
   }
 })
 
@@ -74,6 +100,7 @@ test('edits and variants can use the preceding image, with no cross-topic carryo
     '再来一张卡通图', '再来一张', '换成水彩', '把背景换成雪山', '去掉背景', '改成Q版吧',
     '再画一张', '再可爱一点', 'change the background to blue', 'make it brighter', 'one more',
     '再帮我生成一张卡通图', '再来一个卡通头像', 'Turn this into anime',
+    '再给我生成卡通图', '重新生成萌萌的卡通图片',
   ]) {
     assert.equal(imageIntent(text, attached), true, text)
     assert.equal(imageIntent(text, history), true, text)
@@ -85,9 +112,13 @@ test('edits and variants can use the preceding image, with no cross-topic carryo
   }
   for (const text of [
     '画一只狗', '帮我生成动漫卡通可爱图', '给我画一张星空图', '做一张海报',
+    '生成卡通动漫图', '帮我生成卡通图片', '生成萌萌的治愈系卡通插画',
+    '帮我生成一张没有背景的卡通画',
     '不用原图，生成一张猫咪图', '不要用上一张图，帮我生成一张新图',
     'generate a new image of a mountain', 'please draw another cat',
   ]) {
+    assert.equal(imageIntent(text), true, text)
+    assert.equal(imageIntent(text, attached), true, text)
     assert.equal(imageIntent(text, history), true, text)
     assert.equal(reuseImageIntent(text), false, text)
     assert.equal(needsPhotoIntent(text), false, text)
@@ -97,12 +128,16 @@ test('edits and variants can use the preceding image, with no cross-topic carryo
 test('an explicit request to work from a specific picture requires that picture even after reopening history', () => {
   for (const text of [
     '按原图', '请按原图再生成一张', '基于上图画个头像', '帮我把这张照片转成水彩风格',
+    '照片转卡通', '把这张照片弄成卡通图', '帮我把照片变卡通', '将照片生成卡通图片',
+    '我要把这张照片变卡通', '把这张照片改成可爱的卡通插画',
     '把上一张改成Q版', '用我上传的图片做个头像', '将这张图转成动漫风',
     '基于原图，重新帮我画一只猫', '把图中的人变成动漫角色', '把上图改得可爱一些',
     '照着这张图生成，不用画背景', 'Based on the previous photo, draw a girl',
     'Turn this photo into a cartoon', 'Create an illustration based on the previous image.',
   ]) {
     assert.equal(imageIntent(text), true, text)
+    assert.equal(imageIntent(text, attached), true, text)
+    assert.equal(imageIntent(text, history), true, text)
     assert.equal(reuseImageIntent(text), true, text)
     assert.equal(needsPhotoIntent(text), true, text)
   }

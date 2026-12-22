@@ -1,6 +1,6 @@
 {
   "name": "together-notes",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "scripts": {
     "dev:h5": "node scripts/vapor.mjs dev h5",
     "build:h5": "node scripts/vapor.mjs build h5",

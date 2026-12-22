@@ -199,13 +199,14 @@ async function bottom(offset = 0) {
   await nextTick()
   destination.value = 'chat-end'
 }
-async function send() {
+async function send(drawPhoto = false) {
   const text = draft.value.trim()
   let image = photo.value
+  if (drawPhoto && (!image || !text)) return
   if ((!text && !image) || !canUse()) return
   const explicit = needsPhotoIntent(text)
   const previous = thread.value?.messages.slice(explicit ? 0 : -2).reverse().find(row => row.generatedImage || row.image)
-  const draw = imageIntent(text, { hasPhoto: Boolean(image), hasPreviousImage: Boolean(previous) })
+  const draw = drawPhoto || imageIntent(text, { hasPhoto: Boolean(image), hasPreviousImage: Boolean(previous) })
   let referenceId: string | undefined
   if (draw && !image && reuseImageIntent(text)) {
     // Only an explicit follow-up can use this conversation's last image.
@@ -390,9 +391,17 @@ function copy(data: string) { uni.setClipboardData({data}) }
         <button class="suggestion" @click="prompt('请帮我润色这段文字，保留原意和语气。')">帮我润色</button>
       </view>
       <view class="card">
-        <view v-if="photo && state !== 'sending'" class="photo">
-          <image mode="aspectFill" :src="preview"/>
-          <ImageRemoveButton :disabled="busy" @remove="removePhoto" />
+        <view v-if="photo && state !== 'sending'" class="photo-row">
+          <view class="photo">
+            <image mode="aspectFill" :src="preview"/>
+            <ImageRemoveButton :disabled="busy" @remove="removePhoto" />
+          </view>
+          <button v-if="!draft.trim()" class="suggestion" aria-label="改成卡通" :disabled="busy" @click="prompt('把这张照片改成可爱的卡通插画')">
+            <ChatIcon name="spark"/><text class="camera-label">改成卡通</text>
+          </button>
+          <button v-else class="suggestion" aria-label="按图生成" :disabled="busy" @click="send(true)">
+            <ChatIcon name="spark"/><text class="camera-label">按图生成</text>
+          </button>
         </view>
         <view v-if="state === 'recording' || state === 'preparing'" class="record">
           <button aria-label="取消录音" @click="cancelVoice">取消</button>
@@ -401,10 +410,10 @@ function copy(data: string) { uni.setClipboardData({data}) }
         </view>
         <view v-else class="input-row">
           <button class="icon-action" aria-label="添加图片" :class="{lit:attachments}" :disabled="busy" @click="attachments = !attachments"><ChatIcon :name="attachments ? 'close' : 'add'"/></button>
-          <textarea v-if="!busy && !panel" v-model="draft" class="write" aria-label="输入消息" :maxlength="4000" auto-height :show-confirm-bar="false" confirm-type="send" placeholder="输入消息…" @confirm="send" @focus="attachments = false"/>
+          <textarea v-if="!busy && !panel" v-model="draft" class="write" aria-label="输入消息" :maxlength="4000" auto-height :show-confirm-bar="false" confirm-type="send" placeholder="输入消息…" @confirm="send()" @focus="attachments = false"/>
           <text v-else class="working">{{ state === 'transcribing' ? '正在转成文字…' : state === 'sending' ? '等待回复…' : state === 'selecting' ? '正在选择图片…' : '输入消息…' }}</text>
           <button class="icon-action" aria-label="语音输入" :disabled="busy" @click="voice"><ChatIcon name="mic"/></button>
-          <button class="icon-action send" aria-label="发送消息" :disabled="busy || (!draft.trim() && !photo)" @click="send"><ChatIcon name="send"/></button>
+          <button class="icon-action send" aria-label="发送消息" :disabled="busy || (!draft.trim() && !photo)" @click="send()"><ChatIcon name="send"/></button>
         </view>
         <view v-if="attachments" class="options">
           <button class="option" @click="choose('camera')"><ChatIcon name="camera"/>相机</button>
@@ -429,7 +438,7 @@ button{display:flex;flex-direction:row;align-items:center;justify-content:center
 button::after{border:0}
 button[disabled]{background:transparent;color:inherit;opacity:.5}
 .icon-action,.settings{flex-shrink:0;width:44px;height:44px}
-.toolbar,.input-row,.prompts,.options,.byline,.record,.notice{display:flex;flex-direction:row;align-items:center}
+.toolbar,.input-row,.prompts,.options,.byline,.record,.notice,.photo-row{display:flex;flex-direction:row;align-items:center}
 .toolbar{flex-shrink:0;min-width:0;padding-bottom:8px;border-bottom:1px solid #eee9de}
 .model{flex:1;min-width:44px;height:44px;padding:0 8px 0 12px;overflow:hidden;background-color:#fff;border:1px solid #efeade;border-radius:16px}
 .model-name{flex:1;min-width:0;margin:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#504737;font-size:14px;line-height:20px;font-weight:600;text-align:left}
@@ -493,7 +502,7 @@ button[disabled]{background:transparent;color:inherit;opacity:.5}
 .send[disabled]{background:#f3efe6;color:#bdb5a3;opacity:1}
 .options{gap:10px;border-top:1px solid #f4efe8;margin:8px;padding-top:14px}
 .option{flex:1;flex-direction:column;font-size:13px;border-radius:16px;background-color:#f8f6ef;min-height:64px}
-.photo{width:82px;height:82px;position:relative;margin:4px 0 8px 6px}
+.photo{width:82px;height:82px;position:relative;margin:4px 14px 8px 6px}
 .photo image{width:100%;height:100%;border-radius:15px}
 .record{justify-content:space-between;gap:6px}
 .timer{flex:1;min-width:0;color:#87584a;text-align:center;font-size:14px;line-height:20px}

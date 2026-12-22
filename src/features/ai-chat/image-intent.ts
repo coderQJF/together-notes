@@ -18,18 +18,44 @@ const another = /^(?:再(?:帮我|给我)?(?:来|做|生成|画|出|整)?|换)(?
 const change = /改成|改为|换成|换为|转成|转为|变成|变为|做成|画成|p成|\b(?:turn|transform|convert|change|switch|restyle|make it|make that)\b/
 const visual = /背景|底色|滤镜|配色|发型|衣服|边框|色调|构图|画风|像素风|手绘|写实|二次元|q版|水墨|赛博朋克|\b(?:background|filter|hairstyle|colors?|anime|watercolor|brighter|darker|cuter|pixel art)\b/
 const retouch = /卡通化|动漫化|重绘|修图|抠图|p一下|(?:改得|变得|再)?可爱一[点些]|^(?:调亮|调暗|更可爱|再可爱)|\b(?:redraw|retouch)\b/
-const style = /^(?:来个|试试|来点|可爱|日系|日式|可爱的)?(?:动漫|卡通|漫画|水彩|油画|素描|像素|手绘|写实|二次元|q版|水墨|赛博朋克)(?:风格|风|版|效果)?(?:吧|一点)?$|^(?:anime|cartoon|watercolor|oil painting|pixel art|sketch)(?: style)?(?: please)?$/
+
+// Only accept a short style phrase in full. A mention inside a sentence is not a request.
+const stylePrefix = /^(?:来个|试试|来点)?(?:(?:萌萌哒?|可可爱爱|可爱|超萌|治愈系?|日系|日式|清新|软萌|唯美|温馨|甜美)的? *){0,4}/
+const styleSuffix = /(?:[，, ]*(?:萌萌哒?|可爱|软萌|治愈系?)的?)?(?:吧|呀|哦|啦|一点)?$/
+const visualStyle = /^(?:卡通|动漫|漫画|动画|插画|手绘|q版|二次元|水彩|油画|素描|水墨|像素|写实|赛博朋克){1,3}(?:风格|风|版|效果|人物|头像|照片|图片?|照|形象|的){0,2}$/
+const englishStyle = /^(?:anime|cartoon|watercolor|oil painting|pixel art|sketch)(?: style)?(?: please)?$/
+const transformPhoto = /^(?:把|将|给|让|用)?(?:这张|这幅|我的|上张|上一张)?(?:原图|图片?|照片|相片|它|这个|人像)?(?:转(?:换|化)?|变|做|弄|改|制作|生成|画成|绘制成|换|处理|修|p)(?:成|为|一下)?(?:一?[个张幅])? */
+const retryEdit = /^(?:再(?:给我|帮我)?|重新)(?:生成|画|做|出|弄)(?:一?[个张幅])? */
+const editFeedback = /(?:无法|不支持|没(?:有|能|法|给|帮)?|不可以|^不能|你不能)(?:直接|再|帮我|给我|成功|把这张照片|将照片|给|帮|我){0,4}(?:画|生图|生成|出图|改图|制作|转成)|(?:生成|出图|绘制|生图)[^，。]{0,24}(?:失败|报错|没反应|没成功|超时|保存不了|无法保存|没出来|了吗)/
+const editCapability = /^(?:请问)?(?:你们?|这里|小记|这个模型|这张(?:照片|图片?)?)?(?:是否)?(?:(?:支持|能不能|可不可以)(?:生成|制作|画图|做图|转图)|(?:会|能否|可以|能|能不能|可不可以)?(?:生成|制作|画|改|把|将|用|根据|做|转).{0,32}(?:吗|么|嘛|不|行不行)$)/
+
+function photoStyle(text: string) {
+  if (text.length > 48) return false
+  return englishStyle.test(text) || visualStyle.test(text.replace(stylePrefix, '').replace(styleSuffix, ''))
+}
+
+function photoCommand(command: string) {
+  const target = command.replace(transformPhoto, '')
+  return target !== command && (photoStyle(target) || /^(?:萌萌哒?|可爱|更萌|更可爱)(?:的|一点|一些|点)?$/.test(target))
+}
 
 function classify(value: string) {
   const text = value.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[！!？?。.，,]+$/, '')
-  if (!text || discussion.test(text) || nonVisual.test(text) || capability.test(text) || inquiry.test(text)) return 'chat'
+  if (!text || discussion.test(text) || nonVisual.test(text) || capability.test(text) || inquiry.test(text) ||
+    editFeedback.test(text) || editCapability.test(text)) return 'chat'
   // Keep details such as "背景不要画人" without allowing "不要生成图片".
   const instruction = text.replace(/[，,。；;](?:背景)?(?:不要|不用|别)画(?!图).{1,12}$/, '')
   if (refusal.test(instruction.replace(independent, ''))) return 'chat'
-  const command = text.replace(/^(?:(?:请|麻烦你?|你能不能|能不能|可以|能否|帮忙|帮我|给我|为我|想要|我想|你能|can you|could you|would you|please) *){1,5}/, '')
+  const command = text.replace(/^(?:(?:请你?|麻烦你?|你能不能|能不能|可以|能否|帮忙|帮我|给我|为我|想要|我想要?|我要|你能|can you|could you|would you|please) *){1,5}/, '')
   const generate = draw.test(command) || /^(?:生成|出|绘制)一?幅|^(?:出|生成)一?张(?:图片?|照片|插画|头像|海报|.*证件照)/.test(command) ||
     (create.test(text) && (artwork.test(text) || /证件照|相片|全家福|肖像|风景照/.test(text)))
   if (!independent.test(text)) {
+    if (photoCommand(command)) {
+      if (reference.test(text) || /^(?:照片|图片|相片|原图)/.test(command)) return 'reference'
+      if (!generate || /^(?:画成|绘制成)/.test(command)) return 'edit'
+    }
+    const retryTarget = command.replace(retryEdit, '')
+    if (retryTarget !== command && photoStyle(retryTarget)) return generate ? 'variation' : 'edit'
     const modify = retouch.test(command) || relativeEdit.test(command) || (visual.test(command) &&
       (change.test(command) || /换|改|调|加|去掉|移除|去除|\b(?:replace|remove|add)\b/.test(command)))
     const useSource = /^(?:按|照着|根据|参考|基于)(?:原图|上图)$|生成|画[一个只幅张]|再画|再来一张|编辑|重做|加一|加个|加上|去掉|移除|换上|\b(?:draw|paint|edit|sketch)\b/.test(command)
@@ -38,7 +64,7 @@ function classify(value: string) {
     if (!generate && (modify || (change.test(command) && artwork.test(command)))) return 'edit'
   }
   if (generate) return 'new'
-  return style.test(command) ? 'style' : 'chat'
+  return photoStyle(command) ? 'style' : 'chat'
 }
 
 export function imageIntent(text: string, context: ImageContext = {}): boolean {

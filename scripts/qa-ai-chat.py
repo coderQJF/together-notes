@@ -150,6 +150,29 @@ def check(browser, width):
         expect(images.last.locator(".picture")).to_be_in_viewport()
         expect(message).to_have_value("")
 
+    def draw_once(text, *, by_photo=False, reference_id=None):
+        before, jobs, count = len(chat.posts), set(chat.jobs), images.count()
+        if by_photo:
+            message.fill(text)
+            expect(control("按图生成")).to_be_in_viewport()
+            capture("by-photo")
+            control("按图生成").click()
+        else:
+            send(text)
+        expect(page.locator(".waiting")).to_contain_text("正在生成图片")
+        rendered(count + 1)
+        assert len(chat.posts) == before + 1, "one action should submit exactly one generation"
+        body = chat.posts[-1]
+        assert body["text"] == text and body["threadId"] == chat.thread["id"]
+        assert body["draw"] is True and body["async"] is True
+        uid = body["requestId"]
+        assert set(chat.jobs) - jobs == {uid} and chat.jobs[uid]["polls"] >= 2
+        if reference_id:
+            assert body["referenceId"] == reference_id and "image" not in body
+        else:
+            assert body["image"] and "referenceId" not in body
+        return uid
+
     try:
         page.goto(ORIGIN + "/#/pages/ai-chat/ai-chat")
         expect(control("我的模型")).to_contain_text("gpt-5.4")
@@ -252,6 +275,8 @@ def check(browser, width):
         # An explicit album upload must win even when this thread already has generated images.
         message.fill("")
         choose_photo()
+        expect(control("改成卡通")).to_be_in_viewport()
+        expect(control("按图生成")).to_have_count(0)
         capture("album")
         assert page.locator(".photo").evaluate("""photo => {
             const thumb = photo.getBoundingClientRect()
@@ -262,14 +287,40 @@ def check(browser, width):
                 dot.bottom < thumb.bottom && Math.abs(hit.left + hit.width / 2 - dot.left - dot.width / 2) <= 1 &&
                 Math.abs(hit.top + hit.height / 2 - dot.top - dot.height / 2) <= 1
         }""")
+        before = len(chat.posts)
+        control("改成卡通").click()
+        expect(message).to_have_value("把这张照片改成可爱的卡通插画")
+        expect(control("改成卡通")).to_have_count(0)
+        expect(control("按图生成")).to_be_in_viewport()
+        expect(control("移除图片")).to_be_visible()
+        capture("cartoon")
+        assert len(chat.posts) == before, "the example only fills an editable draft"
+        message.fill("")
         control("移除图片").click()
         expect(page.locator(".photo")).to_have_count(0)
+        expect(control("改成卡通")).to_have_count(0)
+        expect(control("按图生成")).to_have_count(0)
         choose_photo()
         before = images.count()
         send("生成动漫图")
         rendered(before + 1)
         assert chat.posts[-1]["draw"] and chat.posts[-1]["image"] and "referenceId" not in chat.posts[-1]
         capture("album-edit")
+
+        choose_photo()
+        cartoon = draw_once("萌萌的卡通图")
+        draw_once("再给我生成卡通图", reference_id=cartoon)
+        # The same neutral caption is a question via the arrow and an edit via the photo button.
+        caption = "暖色的光洒在草地上"
+        choose_photo()
+        before = len(chat.posts)
+        send(caption)
+        expect(message).to_have_value("")
+        assert len(chat.posts) == before + 1 and not chat.posts[-1].get("draw")
+        assert chat.posts[-1]["text"] == caption and chat.posts[-1]["image"]
+        choose_photo()
+        draw_once(caption, by_photo=True)
+        capture("by-photo-result")
         print(f"{width}px OK, {len(chat.posts)} sends, {len(chat.jobs)} image jobs", flush=True)
     except Exception:
         page.screenshot(path=OUT / f"{width}-failed.png")
